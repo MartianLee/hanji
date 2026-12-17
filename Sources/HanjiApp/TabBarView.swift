@@ -19,6 +19,11 @@ struct TabBarView: View {
                         tabItem(tab)
                         if tab.id != pane.tabs.last?.id { Divider().frame(height: 16) }
                     }
+                    // ⌘T's empty page shows as a tab of its own until a note opens.
+                    if pane.activeTabID == nil {
+                        Divider().frame(height: 16)
+                        emptyTabItem
+                    }
                     // Trailing drop zone → move to the end.
                     Color.clear
                         .frame(width: 40, height: 32)
@@ -37,6 +42,24 @@ struct TabBarView: View {
             .background(Color(nsColor: .windowBackgroundColor))
             Divider()
         }
+    }
+
+    /// The empty "New tab" (⌘T): no note yet. Closing it goes back to the last tab.
+    private var emptyTabItem: some View {
+        let isActive = pane.id == appState.activePaneID
+        return HStack(spacing: 6) {
+            Text("New tab")
+                .font(.callout).lineLimit(1)
+                .foregroundStyle(isActive ? .primary : .secondary)
+            Button { appState.focusPane(pane.id); appState.closeEmptyTab() } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12).frame(height: 32)
+        .background(isActive ? Color(nsColor: .textBackgroundColor) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture { appState.focusPane(pane.id) }
     }
 
     private func tabItem(_ tab: OpenTab) -> some View {

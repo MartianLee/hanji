@@ -153,7 +153,7 @@ struct HanjiApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Note") { newNoteInTab() }
                     .keyboardShortcut("n", modifiers: .command)
-                Button("New Tab") { newNoteInTab() }   // ⌘T, as in VS Code and browsers
+                Button("New Tab") { appState.newEmptyTab() }   // ⌘T: an empty page, as in Obsidian
                     .keyboardShortcut("t", modifiers: .command)
                 Button("New Folder") {
                     if let url = appState.newFolder() { uiState.renameRequest = url }
@@ -170,7 +170,7 @@ struct HanjiApp: App {
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(!appState.isDirty)
                 Button("Close Tab") {
-                    if let id = appState.activeTabID { appState.closeTab(id) }
+                    if let id = appState.activeTabID { appState.closeTab(id) } else { appState.closeEmptyTab() }
                 }
                 .keyboardShortcut("w", modifiers: .command)
                 Button(appState.tabs.first { $0.id == appState.activeTabID }?.isPinned == true ? "Unpin Tab" : "Pin Tab") {

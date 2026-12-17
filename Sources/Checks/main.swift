@@ -7,6 +7,7 @@ runChecks([
     ("AppState", appStateChecks),
     ("Tabs", tabChecks),
     ("TabHistory", tabHistoryChecks),
+    ("EmptyTab", emptyTabChecks),
     ("LinkCompletion", linkCompletionChecks),
     ("NestedFence", nestedFenceChecks),
     ("ParserEquivalence", parserEquivalenceChecks),

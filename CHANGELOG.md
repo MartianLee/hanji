@@ -33,6 +33,9 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   with the item's wrapped lines.
 
 ### Workspace
+- ⌘T opens an empty "New tab" instead of creating an Untitled note, as in
+  Obsidian; the next note opened (⌘P, ⌘O, a link) fills it. ⌘N still creates
+  a note.
 - ⌘T (File ▸ New Tab) opens a new note in a new tab, like ⌘N.
 - Closing the window and clicking Hanji in the Dock brings the window back (a
   minimized one is restored). Hanji used to stay running with no window until quit.

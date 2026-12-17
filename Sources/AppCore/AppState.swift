@@ -648,6 +648,30 @@ public final class AppState: ObservableObject {
         hydrate(from: tab)
     }
 
+    /// ⌘T: an empty "New tab" in the active pane, as in Obsidian — no note is
+    /// created. The open tabs stay; none is active, so the pane shows the empty
+    /// page, and the next note opened (⌘P, ⌘O, a link, the file tree) lands in
+    /// a tab of its own.
+    public func newEmptyTab() {
+        guard vault != nil, let pane = activePane, pane.activeTabID != nil else { return }
+        flushPendingSave()
+        resignEditorFocus()   // the editor view is about to be torn down
+        objectWillChange.send()
+        clearActive()
+    }
+
+    /// The active pane is showing the empty "New tab" page while it has tabs.
+    public var isShowingEmptyTab: Bool {
+        guard let pane = activePane else { return false }
+        return pane.activeTabID == nil && !pane.tabs.isEmpty
+    }
+
+    /// Close the empty "New tab": back to the pane's last tab.
+    public func closeEmptyTab() {
+        guard isShowingEmptyTab, let last = activePane?.tabs.last else { return }
+        switchTab(last.id)
+    }
+
     /// Close a tab (saving it if dirty); a neighbor becomes active, or the
     /// editor clears if it was the last tab.
     public func closeTab(_ id: UUID) {

@@ -551,6 +551,8 @@ struct ContentView: View {
                     // ↑ on the first line goes up into the title, as in Obsidian.
                     onLeaveTop: { appState.focusPane(pane.id); uiState.titleFocusToken += 1 })
                 .opacity(isActivePane ? 1 : 0.92)
+            } else if appState.vaultRoot != nil {
+                emptyPage(pane)
             } else {
                 Text("Open a vault, then select a note")
                     .foregroundStyle(.secondary)
@@ -561,6 +563,32 @@ struct ContentView: View {
             if appState.isSplit && isActivePane {
                 Rectangle().fill(Color.accentColor).frame(height: 2)
             }
+        }
+    }
+
+    /// A pane with no note showing (a new tab, or every tab closed): ways in,
+    /// with their shortcuts. Clicking the page makes its pane the active one.
+    private func emptyPage(_ pane: Pane) -> some View {
+        VStack(spacing: 10) {
+            Text("No note is open").font(.title3).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                emptyPageRow("Command palette", "⌘P") { appState.focusPane(pane.id); uiState.palette = .commands }
+                emptyPageRow("Open a note", "⌘O") { appState.focusPane(pane.id); uiState.palette = .files }
+                emptyPageRow("New note", "⌘N") {
+                    appState.focusPane(pane.id)
+                    if let url = appState.newNote() { uiState.renameRequest = url }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { appState.focusPane(pane.id) }
+    }
+
+    private func emptyPageRow(_ title: String, _ shortcut: String, action: @escaping () -> Void) -> some View {
+        GridRow {
+            Button(title, action: action).buttonStyle(.link)
+            Text(shortcut).foregroundStyle(.tertiary)
         }
     }
 

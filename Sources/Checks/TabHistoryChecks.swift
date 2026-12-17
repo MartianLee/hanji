@@ -123,3 +123,39 @@ func tabHistoryChecks() {
     s.goBack()
     expectEqual(s.selectedFile?.name, "C2.md", "back in the right pane returns to C2")
 }
+
+/// ⌘T opens an empty "New tab" — no note is created — and the next note
+/// opened lands in a tab of its own; closing the empty tab returns to the last.
+func emptyTabChecks() {
+    let vault = FileManager.default.temporaryDirectory.appendingPathComponent("mk-emptytab-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+    for (name, text) in [("A", "alpha"), ("B", "beta")] {
+        try? text.write(to: vault.appendingPathComponent("\(name).md"), atomically: true, encoding: .utf8)
+    }
+    defer {
+        try? FileManager.default.removeItem(at: SearchIndex.indexFileURL(forVault: vault))
+        try? FileManager.default.removeItem(at: vault)
+    }
+    let s = AppState(defaults: UserDefaults(suiteName: "mk-emptytab-\(UUID().uuidString)")!)
+    s.openVault(at: vault)
+    func file(_ name: String) -> MarkdownFile { s.files.first { $0.name == "\(name).md" }! }
+    let notesBefore = s.files.count
+
+    s.open(file("A"))
+    s.newEmptyTab()
+    expect(s.isShowingEmptyTab, "⌘T shows the empty page")
+    expectEqual(s.files.count, notesBefore, "without creating a note")
+    expectEqual(s.tabs.count, 1, "and keeps the open tabs")
+    expect(s.selectedFile == nil && s.activeTabID == nil, "no note is active")
+
+    s.open(file("B"))
+    expectEqual(s.tabs.count, 2, "a note opened from the empty tab gets its own tab")
+    expectEqual(s.selectedFile?.name, "B.md", "showing it")
+    expect(!s.isShowingEmptyTab, "and the empty tab is gone")
+    expectEqual(s.tabs.first?.file.name, "A.md", "A's tab is untouched")
+
+    s.newEmptyTab()
+    s.closeEmptyTab()
+    expectEqual(s.selectedFile?.name, "B.md", "closing the empty tab returns to the last tab")
+    expectEqual(s.activeText, "beta", "with its text")
+}

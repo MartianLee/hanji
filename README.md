@@ -110,7 +110,8 @@ To reproduce the tables:
 - **Back / forward**, as in Obsidian: opening a note shows it in the current tab,
   and each tab keeps its own history (⌥⌘← / ⌥⌘→, the toolbar arrows, or a
   mouse's back/forward buttons). A pinned tab, ⌘-click on a link, or
-  "Open in New Tab" in the file tree opens a new tab instead.
+  "Open in New Tab" in the file tree opens a new tab instead. ⌘T opens an
+  empty tab — no note is created — for the next note you open.
 - Full file tree: sort, multi-select, drag-and-drop, rename, trash, undo, import.
 - **Links follow renames**: renaming or moving a note (or a folder) rewrites
   every `[[link]]`, embed and markdown link to it across the vault, in the form
