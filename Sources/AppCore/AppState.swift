@@ -1148,7 +1148,7 @@ public final class AppState: ObservableObject {
             // The move first: if it can't happen, the links still name the note.
             do { try fm.moveItem(at: to, to: from) } catch {
                 let why = (error as? CocoaError)?.code == .fileWriteFileExists
-                    ? "There\u{2019}s another \u{201C}\(from.lastPathComponent)\u{201D} in its old place. Move or rename that one first."
+                    ? "There\u{2019}s another \u{201C}\(from.lastPathComponent)\u{201D} in its old place. Move or rename that one in Finder first: done in Hanji, it would be the next thing undone."
                     : error.localizedDescription
                 undoFailed(op, "Hanji left \u{201C}\(to.lastPathComponent)\u{201D} and the links to it as they are. \(why)")
                 break
@@ -1201,14 +1201,20 @@ public final class AppState: ObservableObject {
     /// what it wrote. One edited since keeps the newer text, and one moved or
     /// deleted since stays gone: an undo must not destroy newer work or
     /// resurrect a note. Same atomic write path the rewrite used. Files left
-    /// alone are named; those that couldn't be written are the next undo.
+    /// alone are named; those that couldn't be read or written are the next undo.
     private func restore(_ notes: [RewrittenNote], after what: String) {
         guard let v = vault else { return }
         var changed: [String] = [], failed: [RewrittenNote] = []
         for entry in notes {
             let file = MarkdownFile(url: entry.url)
-            guard (try? v.read(file)) == entry.replaced else { changed.append(file.name); continue }
-            do { try v.write(entry.previous, to: file) } catch { failed.append(entry) }
+            do {
+                guard try v.read(file) == entry.replaced else { changed.append(file.name); continue }
+                try v.write(entry.previous, to: file)
+            } catch let error as CocoaError where Self.notOurText.contains(error.code) {
+                changed.append(file.name)
+            } catch {
+                failed.append(entry)                 // can't be reached now; it may still hold our text
+            }
         }
         var message: [String] = []
         if !changed.isEmpty {
@@ -1216,11 +1222,16 @@ public final class AppState: ObservableObject {
         }
         if !failed.isEmpty {
             record(.replaced(failed))
-            message.append("Hanji couldn\u{2019}t write \(Self.list(failed.map(\.url.lastPathComponent))). Undo File Operation (\u{2325}\u{2318}Z) tries again.")
+            message.append("Hanji couldn\u{2019}t restore \(Self.list(failed.map(\.url.lastPathComponent))). Undo File Operation (\u{2325}\u{2318}Z) tries again.")
         }
         guard !message.isEmpty else { return }
         notice = Notice(title: "Some notes weren\u{2019}t reverted", message: message.joined(separator: " "))
     }
+
+    /// Read errors that say a file no longer holds text Hanji wrote: it's gone, or
+    /// isn't UTF-8 any more.
+    private static let notOurText: Set<CocoaError.Code> =
+        [.fileReadNoSuchFile, .fileReadInapplicableStringEncoding, .fileReadCorruptFile]
 
     /// Rewrite every link to the notes `url` → `newURL` moved (one note, or every
     /// note under a folder), announcing how many changed. `before`: every

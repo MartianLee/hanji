@@ -1,5 +1,6 @@
 import Foundation
 import AppCore
+import MKSearchKit
 
 /// A FileManager whose moves and trashing can be made to fail, with a Trash of
 /// its own (so the checks leave the user's alone).
@@ -44,6 +45,7 @@ private final class FaultyVault {
     }
     func close() {
         for path in (try? FileManager.default.subpathsOfDirectory(atPath: root.path)) ?? [] { lock(path, false) }
+        try? FileManager.default.removeItem(at: SearchIndex.indexFileURL(forVault: root))
         try? FileManager.default.removeItem(at: parent)
         UserDefaults().removePersistentDomain(forName: suite)
     }
@@ -54,6 +56,9 @@ private final class FaultyVault {
     }
     func read(_ path: String) -> String? { try? String(contentsOf: url(path), encoding: .utf8) }
     func remove(_ path: String) { try? FileManager.default.removeItem(at: url(path)) }
+    func permissions(_ path: String, _ mode: Int) {
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url(path).path)
+    }
     /// Readable, but nothing can be written to it.
     func lock(_ path: String, _ on: Bool) {
         try? FileManager.default.setAttributes([.immutable: on], ofItemAtPath: url(path).path)
@@ -82,6 +87,8 @@ func renameUndoFailureChecks() {
     expectEqual(s.selectedFile?.name, "C.md", "its tab still shows it")
     expect(v.says("B.md") && v.says("C.md"), "the user is told what is in the way of what")
     expect(s.canUndoFileOperation, "the undo can be tried again")
+    // Moved away in Hanji, that note would be the next undo: straight back.
+    expect(v.says("Finder"), "and to clear the way outside Hanji")
 
     s.notice = nil
     v.remove("B.md")
@@ -138,6 +145,31 @@ func undoPartialRestoreChecks() {
     expectEqual(v.read("A.md"), "see [[B]]", "which restores it")
     expectEqual(s.notice, nil, "with nothing to report")
     expect(!s.canUndoFileOperation, "and nothing left to undo")
+
+    // One that can't even be read isn't known to have changed.
+    _ = try? s.rename(v.url("B.md"), to: "C")
+    v.permissions("A.md", 0o000)
+    s.undoLastFileOperation()
+    expect(v.says("A.md") && !v.says("changed after"), "an unreadable note isn't reported as changed")
+    expect(s.canUndoFileOperation, "and its links can be tried again")
+    s.notice = nil
+    s.undoLastFileOperation()
+    expect(s.canUndoFileOperation, "as often as it takes")
+    s.notice = nil
+    v.permissions("A.md", 0o644)
+    s.undoLastFileOperation()
+    expectEqual(v.read("A.md"), "see [[B]]", "until it can be read again")
+    expect(!s.canUndoFileOperation, "with nothing left to undo")
+
+    // One replaced by something that isn't text has changed.
+    _ = try? s.rename(v.url("B.md"), to: "C")
+    try? Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: v.url("A.md"))
+    s.undoLastFileOperation()
+    expect(v.says("changed after"), "a note that isn't text any more is left alone")
+    expect(!s.canUndoFileOperation, "for good")
+    s.notice = nil
+    v.put("A.md", "see [[B]]")
+    s.reloadTree()
 
     // The same for a vault-wide replace.
     _ = s.replaceInVault(find: "see", with: "SEE", caseSensitive: true)
