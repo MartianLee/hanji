@@ -93,7 +93,16 @@ func workspaceRestoreChecks() {
 
         // Changes are saved a moment after they settle, not only on quit.
         both.openNote(relativePath: "E.md", newTab: true)
-        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        // Any later change (the watcher, a reindex landing) starts that moment
+        // over, so wait for the save itself — with one such change on the way.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { both.objectWillChange.send() }
+        let key = "io.hanji.workspace.\(vault.standardizedFileURL.path)"
+        func stored() -> String {
+            UserDefaults(suiteName: suite)!.data(forKey: key).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        }
+        expect(!stored().contains("E.md"), "setup: the new tab isn't stored yet")
+        let deadline = Date().addingTimeInterval(20)
+        while !stored().contains("E.md") && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     }
     do {
         let later = fresh()

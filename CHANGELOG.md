@@ -56,6 +56,11 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
 - Quitting, switching vaults, closing a tab or leaving a note the moment an
   autosave finds the note changed on disk no longer drops the local edit: the
   note stays open with both versions to choose from (#21).
+- ⌥⌘Z on a rename or move that can't be undone (another note took the old name)
+  leaves the links to the note alone, says what is in the way and can be tried
+  again; so can links or replaced text that couldn't be written back (#22).
+- Creating a note over an existing one keeps the old one in place when the new
+  one can't be written, or says where in the Trash it is (#22).
 
 ## [0.1.0] - 2026-09-26
 
