@@ -18,7 +18,7 @@ public final class NoteBuffer {
     public var missingOnDisk = false
     public var isDirty: Bool { !(text as NSString).isEqual(to: savedText) }   // see AppState.isDirty
 
-    init(file: MarkdownFile, text: String) {
+    public init(file: MarkdownFile, text: String) {
         self.file = file
         self.text = text
         self.savedText = text
