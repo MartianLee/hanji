@@ -38,6 +38,7 @@ runChecks([
     ("SaveFailure", saveFailureChecks),
     ("ConflictClose", conflictCloseChecks),
     ("Quit", quitChecks),
+    ("QuitDuringAutosave", quitDuringAutosaveChecks),
     ("Vanish", vanishChecks),
     ("Pin", pinChecks),
     ("ReadingTabs", readingTabChecks),

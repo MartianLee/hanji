@@ -119,9 +119,16 @@ public final class AppState: ObservableObject {
     private var autosavesInFlight: [URL: [String]] = [:]
     /// Whether an autosave is still on its way to disk.
     public var hasSavesInFlight: Bool { !autosavesInFlight.isEmpty }
-    /// Autosaves that failed on the save queue, not yet applied on main.
-    /// Only touched on `saveQueue`.
-    private var autosaveFailures: [(file: MarkdownFile, text: String, previous: String, error: Error)] = []
+    /// An autosave that didn't reach disk: the write failed, or the file held a
+    /// version the note hadn't seen.
+    private struct UnsavedAutosave {
+        enum Reason { case failed(Error), changedOnDisk(String) }
+        let file: MarkdownFile, text: String, previous: String, reason: Reason
+    }
+    /// Autosaves that didn't reach disk, not yet applied on main. Recorded here
+    /// rather than carried by the callback, so whoever needs to know now (a
+    /// quit) can collect them without waiting for it. Only touched on `saveQueue`.
+    private var unsavedAutosaves: [UnsavedAutosave] = []
     private let defaults: UserDefaults
     private static let recentsKey = "io.hanji.recentVaults"
     private static let treeSortKey = "io.hanji.treeSort"
@@ -600,6 +607,7 @@ public final class AppState: ObservableObject {
         if stillShown {
             flushPendingSave()
         } else {
+            settleAutosaves()
             if externalConflict != nil {
                 notice = Notice(title: "Resolve the conflict first",
                                 message: "\u{201C}\(current.file.name)\u{201D} changed on disk while it had unsaved edits. Choose \u{201C}Reload from disk\u{201D} or \u{201C}Keep my edits\u{201D} in the note before leaving it.")
@@ -679,6 +687,7 @@ public final class AppState: ObservableObject {
         let wasActive = id == pane.activeTabID
         // Pinned tabs stay until unpinned (⌘W and the tab's close button do nothing).
         if pane.tabs[idx].isPinned { return }
+        settleAutosaves()
         // A tab still waiting on the "changed on disk" banner holds two versions the
         // user hasn't chosen between: closing would either drop the edits or write
         // them over the other version. Ask for the choice first.
@@ -857,7 +866,7 @@ public final class AppState: ObservableObject {
     /// failed write or an unresolved conflict — so the caller can stop and say so.
     public func saveAllForClose() -> [String] {
         persistWorkspace()                       // the tabs to reopen with the vault
-        applyAutosaveFailures()                  // waits for in-flight autosaves too
+        applyUnsavedAutosaves()                  // waits for in-flight autosaves too
         var unsaved: [String] = []
         if !flushPendingSave(), let file = selectedFile { unsaved.append(file.name) }
         let live = liveBuffer
@@ -916,20 +925,18 @@ public final class AppState: ObservableObject {
         saveQueue.async { [weak self] in
             // Never write over a change we haven't seen: the file must still hold
             // the version the note last saw (or already hold this text).
+            let reason: UnsavedAutosave.Reason
             if let current = try? vault.read(file), current != previous, current != text {
-                DispatchQueue.main.async {
-                    self?.autosaveBlocked(file: file, text: text, previous: previous, disk: current)
-                    self?.autosaveLanded(file, previous, text)
-                }
-                return
+                reason = .changedOnDisk(current)
+            } else {
+                do {
+                    try vault.write(text, to: file)
+                    DispatchQueue.main.async { self?.scheduleReindex(); self?.autosaveLanded(file, previous, text) }
+                    return
+                } catch { reason = .failed(error) }
             }
-            do {
-                try vault.write(text, to: file)
-                DispatchQueue.main.async { self?.scheduleReindex(); self?.autosaveLanded(file, previous, text) }
-            } catch {
-                self?.autosaveFailures.append((file, text, previous, error))
-                DispatchQueue.main.async { self?.applyAutosaveFailures(); self?.autosaveLanded(file, previous, text) }
-            }
+            self?.unsavedAutosaves.append(UnsavedAutosave(file: file, text: text, previous: previous, reason: reason))
+            DispatchQueue.main.async { self?.applyUnsavedAutosaves(); self?.autosaveLanded(file, previous, text) }
         }
     }
 
@@ -940,34 +947,31 @@ public final class AppState: ObservableObject {
         autosavesInFlight[file.url] = own.isEmpty ? nil : own
     }
 
-    /// The file changed on disk before the autosave could write: it didn't. Put
-    /// the note back to unsaved and raise the conflict banner with that version.
-    private func autosaveBlocked(file: MarkdownFile, text: String, previous: String, disk: String) {
-        for buffer in openBuffers() where buffer.file.url == file.url {
-            if buffer.savedText == text { buffer.savedText = previous }
-            buffer.externalConflict = disk
+    /// Apply every autosave recorded so far that didn't reach disk: the note goes
+    /// back to unsaved, with the conflict banner or the failure reported. Waiting
+    /// on the serial save queue also lets any autosave still in flight finish
+    /// (and record) first. Each is applied once, here or from its callback.
+    private func applyUnsavedAutosaves() {
+        let unsaved = saveQueue.sync { () -> [UnsavedAutosave] in
+            defer { unsavedAutosaves = [] }
+            return unsavedAutosaves
         }
-        refreshLive()
+        for u in unsaved {
+            // The note's buffer — whether it's still the open note or the user
+            // moved on. Dirty again only if it still claims `text` was saved.
+            for buffer in openBuffers() where buffer.file.url == u.file.url {
+                if buffer.savedText == u.text { buffer.savedText = u.previous }
+                if case .changedOnDisk(let disk) = u.reason { buffer.externalConflict = disk }
+            }
+            refreshLive()
+            if case .failed(let error) = u.reason { reportSaveFailure(u.file, error) }
+        }
     }
 
-    /// Apply every autosave failure recorded so far. Waiting on the serial save
-    /// queue also lets any autosave still in flight finish (and record) first.
-    private func applyAutosaveFailures() {
-        let failures = saveQueue.sync { () -> [(file: MarkdownFile, text: String, previous: String, error: Error)] in
-            defer { autosaveFailures = [] }
-            return autosaveFailures
-        }
-        for f in failures { autosaveFailed(file: f.file, text: f.text, previous: f.previous, error: f.error) }
-    }
-
-    /// Put the dirty mark back on the note if it still claims `text` was saved
-    /// (its buffer — whether it's still the open note or the user moved on).
-    private func autosaveFailed(file: MarkdownFile, text: String, previous: String, error: Error) {
-        for buffer in openBuffers() where buffer.file.url == file.url && buffer.savedText == text {
-            buffer.savedText = previous
-        }
-        refreshLive()
-        reportSaveFailure(file, error)
+    /// Before a note's buffer can be dropped (its tab closes or shows another
+    /// note): an autosave in flight has only provisionally marked it clean.
+    private func settleAutosaves() {
+        if hasSavesInFlight { applyUnsavedAutosaves() }
     }
 
     private enum WriteResult { case written, failed, changedOnDisk(String) }
@@ -996,7 +1000,7 @@ public final class AppState: ObservableObject {
     /// Before moving or rewriting files: let any in-flight autosave land (so it
     /// can't recreate a path that's about to move) and save the open note.
     private func settleSaves() {
-        applyAutosaveFailures()
+        applyUnsavedAutosaves()
         flushPendingSave()
     }
 

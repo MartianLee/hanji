@@ -53,6 +53,9 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   before, the first one showing.
 - Going back to a tab returns to where its note was left, caret and scroll,
   instead of the top.
+- Quitting, switching vaults, closing a tab or leaving a note the moment an
+  autosave finds the note changed on disk no longer drops the local edit: the
+  note stays open with both versions to choose from (#21).
 
 ## [0.1.0] - 2026-09-26
 
