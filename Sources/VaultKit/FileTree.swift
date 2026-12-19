@@ -21,12 +21,16 @@ public enum VaultError: Error, LocalizedError {
     case invalidName
     case nameTaken(String)
     case cannotMoveIntoItself
+    /// A note being replaced is in the Trash, at this URL: its replacement
+    /// couldn't be put in place, and neither could it be put back.
+    case leftInTrash(URL, reason: String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidName: return "That name can\u{2019}t be used: a name can\u{2019}t be empty, start with \u{201C}.\u{201D}, or contain \u{201C}/\u{201D}."
         case .nameTaken(let name): return "\u{201C}\(name)\u{201D} already exists here."
         case .cannotMoveIntoItself: return "A folder can\u{2019}t be moved into itself."
+        case .leftInTrash(_, let reason): return reason
         }
     }
 }
@@ -45,7 +49,6 @@ extension Vault {
     }
 
     private func nodes(in dir: URL, sort: TreeSort) throws -> [FileNode] {
-        let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]
         let entries = (try? fm.contentsOfDirectory(at: dir,
                                                    includingPropertiesForKeys: keys,
@@ -90,7 +93,7 @@ extension Vault {
     @discardableResult
     public func createNote(inFolder folder: URL? = nil, name: String? = nil) throws -> URL {
         let dir = folder ?? root
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var base = (name?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
         if base.lowercased().hasSuffix(".md") { base = String(base.dropLast(3)) }
         let url = availableURL(in: dir, base: base, ext: "md")
@@ -104,7 +107,7 @@ extension Vault {
         let dir = folder ?? root
         let base = (name?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
         let url = availableURL(in: dir, base: base, ext: nil)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
@@ -125,10 +128,10 @@ extension Vault {
         let dest = url.deletingLastPathComponent().appendingPathComponent(finalName)
         if dest.standardizedFileURL == url.standardizedFileURL { return url }
         let caseOnly = dest.lastPathComponent.lowercased() == url.lastPathComponent.lowercased()
-        guard caseOnly || !FileManager.default.fileExists(atPath: dest.path) else {
+        guard caseOnly || !fm.fileExists(atPath: dest.path) else {
             throw VaultError.nameTaken(finalName)
         }
-        try FileManager.default.moveItem(at: url, to: dest)
+        try fm.moveItem(at: url, to: dest)
         return dest
     }
 
@@ -137,7 +140,7 @@ extension Vault {
     @discardableResult
     public func delete(_ url: URL) throws -> URL? {
         var trashed: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        try fm.trashItem(at: url, resultingItemURL: &trashed)
         return trashed as URL?
     }
 
@@ -148,7 +151,7 @@ extension Vault {
         let dir = url.deletingLastPathComponent()
         let base = isDir ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let dest = availableURL(in: dir, base: base, ext: isDir ? nil : "md")
-        try FileManager.default.copyItem(at: url, to: dest)
+        try fm.copyItem(at: url, to: dest)
         return dest
     }
 
@@ -157,9 +160,9 @@ extension Vault {
     public func importNote(from source: URL, into folder: URL?) throws -> URL {
         guard source.pathExtension.lowercased() == "md" else { throw VaultError.invalidName }
         let dir = folder ?? root
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = availableURL(in: dir, base: source.deletingPathExtension().lastPathComponent, ext: "md")
-        try FileManager.default.copyItem(at: source, to: dest)
+        try fm.copyItem(at: source, to: dest)
         return dest
     }
 
@@ -175,15 +178,14 @@ extension Vault {
             throw VaultError.cannotMoveIntoItself
         }
         let dest = dstDir.appendingPathComponent(src.lastPathComponent)
-        guard !FileManager.default.fileExists(atPath: dest.path) else {
+        guard !fm.fileExists(atPath: dest.path) else {
             throw VaultError.nameTaken(src.lastPathComponent)
         }
-        try FileManager.default.moveItem(at: src, to: dest)
+        try fm.moveItem(at: src, to: dest)
         return dest
     }
 
     private func availableURL(in dir: URL, base: String, ext: String?) -> URL {
-        let fm = FileManager.default
         func candidate(_ i: Int) -> URL {
             let name = i == 0 ? base : "\(base) \(i)"
             let url = dir.appendingPathComponent(name)
