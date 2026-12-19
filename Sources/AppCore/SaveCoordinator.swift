@@ -10,7 +10,7 @@ import VaultKit
 public final class SaveCoordinator {
     /// The notes open now: an autosave that didn't reach disk is put back on
     /// whichever of them has its file.
-    public var openNotes: () -> [NoteBuffer] = { [] }
+    private let openNotes: () -> [NoteBuffer]
     /// A buffer's text, saved text or conflict changed.
     public var onChange: () -> Void = {}
     /// A note reached disk.
@@ -38,7 +38,9 @@ public final class SaveCoordinator {
     /// quit) can collect them without waiting for it. Only touched on `queue`.
     private var unsaved: [Unsaved] = []
 
-    public init() {}
+    /// `openNotes` has to cover every note handed to `autosave`: one it leaves
+    /// out would stay marked saved when its write didn't happen.
+    public init(openNotes: @escaping () -> [NoteBuffer]) { self.openNotes = openNotes }
 
     /// Whether an autosave is still on its way to disk.
     public var hasSavesInFlight: Bool { !inFlight.isEmpty }
@@ -99,14 +101,26 @@ public final class SaveCoordinator {
             defer { unsaved = [] }
             return unsaved
         }
-        for u in missed {
-            // Unsaved again only if the note still claims `text` was saved.
-            for note in openNotes() where note.file.url == u.file.url {
-                if note.savedText == u.text { note.savedText = u.previous }
-                if case .changedOnDisk(let disk) = u.reason { note.externalConflict = disk }
+        // Unsaved again only if the note still claims `text` was saved. Newest
+        // first: a run of them goes back to the version before the first, the
+        // last one that was on disk.
+        for u in missed.reversed() {
+            for note in openNotes() where note.file.url == u.file.url && note.savedText == u.text {
+                note.savedText = u.previous
             }
-            onChange()
-            if case .failed(let error) = u.reason { onFailure(u.file, error) }
+        }
+        for u in missed {
+            switch u.reason {
+            case .changedOnDisk(let disk):
+                // Still that version: an earlier autosave failed, nobody changed it.
+                for note in openNotes() where note.file.url == u.file.url && note.savedText != disk {
+                    note.externalConflict = disk
+                }
+                onChange()
+            case .failed(let error):
+                onChange()
+                onFailure(u.file, error)
+            }
         }
     }
 

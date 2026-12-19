@@ -17,14 +17,13 @@ func saveCoordinatorChecks() {
 
     /// A.md ("v1") open, with everything the coordinator reports.
     final class Desk {
-        let saves = SaveCoordinator()
+        private(set) lazy var saves = SaveCoordinator(openNotes: { [unowned self] in open })
         let a: NoteBuffer
         var open: [NoteBuffer]
         var changes = 0, written = 0, failures: [String] = []
         init(_ file: URL) {
             a = NoteBuffer(file: MarkdownFile(url: file), text: "v1")
             open = [a]
-            saves.openNotes = { [unowned self] in open }
             saves.onChange = { [unowned self] in changes += 1 }
             saves.onWritten = { [unowned self] in written += 1 }
             saves.onFailure = { [unowned self] file, _ in failures.append(file.name) }
@@ -134,6 +133,21 @@ func saveCoordinatorChecks() {
     expectEqual(d.failures, ["A.md"], "and is reported once")
     expect(!d.saves.save(d.a, in: vault), "a failed save says so")
     expectEqual(d.failures, ["A.md", "A.md"], "and is reported")
+
+    // A run that never lands goes back to the version before the first of them.
+    for (what, theirs) in [("blocked", "theirs" as String?), ("failed", nil)] {
+        d = desk()
+        if let theirs { put("A.md", theirs) } else { lock("A.md", true) }
+        for text in ["one", "two", "one"] { d.a.text = text; d.saves.autosave(d.a, in: vault) }
+        d.saves.settle()
+        expectEqual(d.a.savedText, "v1", "\(what) in a row: back to what was last on disk")
+        expect(d.a.isDirty, "\(what) in a row: unsaved")
+        expectEqual(d.a.externalConflict, theirs, "\(what) in a row: in conflict only with someone else's version")
+        d.hearBack()
+    }
+    d = desk()
+    lock("A.md", true)
+    d.a.text = "unwritable"
 
     // Closing down names what is still only in memory, and saves the rest.
     put("B.md", "b")

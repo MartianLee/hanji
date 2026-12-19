@@ -111,7 +111,7 @@ public final class AppState: ObservableObject {
     @Published public private(set) var searchIndexUpdatedAt = Date()
     private let searchQueue = DispatchQueue(label: "io.hanji.searchindex", qos: .utility)
     /// Writes the open notes' buffers, and keeps their saved text and conflicts.
-    private let saves = SaveCoordinator()
+    private lazy var saves = SaveCoordinator(openNotes: { [weak self] in self?.openBuffers() ?? [] })
     /// Whether an autosave is still on its way to disk.
     public var hasSavesInFlight: Bool { saves.hasSavesInFlight }
     private let defaults: UserDefaults
@@ -147,7 +147,6 @@ public final class AppState: ObservableObject {
         textFont = defaults.string(forKey: Self.textFontKey) ?? ""
         codeFont = defaults.string(forKey: Self.codeFontKey) ?? ""
         activePaneID = panes.first?.id
-        saves.openNotes = { [weak self] in self?.openBuffers() ?? [] }
         saves.onChange = { [weak self] in self?.refreshLive() }
         saves.onWritten = { [weak self] in self?.scheduleReindex() }
         saves.onFailure = { [weak self] file, error in self?.reportSaveFailure(file, error) }
