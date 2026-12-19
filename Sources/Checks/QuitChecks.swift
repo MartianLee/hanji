@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppCore
+import MKSearchKit
 
 /// Quitting or switching vaults must first put every edit on disk — including
 /// one still waiting on the autosave debounce or in flight on the save queue —
@@ -80,6 +81,17 @@ private func whileAutosaving(_ s: AppState, _ text: String, before: @escaping ()
     expect(ran, "setup: the autosave of \(text) started")
 }
 
+/// Run `body` from the main queue: until it returns nothing else on that queue
+/// runs, even while it spins the run loop — timers fire, but autosaves can't
+/// report back.
+private func holdingMainQueue(_ body: @escaping () -> Void) {
+    var ran = false
+    DispatchQueue.main.async { body(); ran = true }
+    let deadline = Date().addingTimeInterval(20)
+    while !ran && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    expect(ran, "setup: ran on the main queue")
+}
+
 /// An autosave that stopped because the note changed on disk is as unsaved as
 /// one that failed. Quitting, switching vaults or leaving the note right then —
 /// before the banner is up — must see that, keep both versions and say so.
@@ -93,7 +105,12 @@ func quitDuringAutosaveChecks() {
     func put(_ text: String) { try? text.write(to: a, atomically: true, encoding: .utf8) }
     func lock(_ on: Bool) { try? fm.setAttributes([.immutable: on], ofItemAtPath: a.path) }
     func disk() -> String? { try? String(contentsOf: a, encoding: .utf8) }
-    defer { lock(false); try? fm.removeItem(at: root); try? fm.removeItem(at: other) }
+    defer {
+        lock(false)
+        for vault in [root, other] {
+            try? fm.removeItem(at: SearchIndex.indexFileURL(forVault: vault)); try? fm.removeItem(at: vault)
+        }
+    }
     try? "b".write(to: root.appendingPathComponent("B.md"), atomically: true, encoding: .utf8)
 
     /// A.md ("v1" on disk) open in a fresh AppState.
@@ -161,6 +178,28 @@ func quitDuringAutosaveChecks() {
             expect(s.isDirty, "close: marked unsaved")
         }
         lock(false)
+    }
+    // Two autosaves held up on a slow disk, neither of which gets there: the note
+    // goes back to the version before both, not to the first one's text — that
+    // was never saved either, and typing back to it is still an unsaved edit.
+    for (what, blocked) in [("blocked", true), ("failed", false)] {
+        withNote { s in
+            holdingMainQueue {
+                if blocked { put("theirs") } else { lock(true) }
+                for text in ["mine", "mine, longer"] {
+                    s.activeText = text
+                    let deadline = Date().addingTimeInterval(5)
+                    while s.savedText != text && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                    expectEqual(s.savedText, text, "setup: the autosave of \(text) started")
+                }
+                s.activeText = "mine"
+                expectEqual(s.saveAllForClose(), ["A.md"], "two \(what) autosaves: the note is named")
+            }
+            expectEqual(s.savedText, "v1", "two \(what) autosaves: what was last saved is the version before them")
+            expect(s.isDirty, "two \(what) autosaves: marked unsaved")
+            expectEqual(s.externalConflict, blocked ? "theirs" : nil, "two \(what) autosaves: in conflict only with someone else's version")
+            lock(false)
+        }
     }
     // Nothing in the way: an autosave in flight just lands, and the app goes on.
     withNote { s in
