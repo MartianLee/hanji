@@ -959,15 +959,27 @@ public final class AppState: ObservableObject {
             defer { unsavedAutosaves = [] }
             return unsavedAutosaves
         }
-        for u in unsaved {
-            // The note's buffer — whether it's still the open note or the user
-            // moved on. Dirty again only if it still claims `text` was saved.
-            for buffer in openBuffers() where buffer.file.url == u.file.url {
-                if buffer.savedText == u.text { buffer.savedText = u.previous }
-                if case .changedOnDisk(let disk) = u.reason { buffer.externalConflict = disk }
+        // The note's buffer — whether it's still the open note or the user moved
+        // on. Dirty again only if it still claims `text` was saved. Newest first:
+        // a run of them goes back to the version before the first, the last one
+        // that was on disk.
+        for u in unsaved.reversed() {
+            for buffer in openBuffers() where buffer.file.url == u.file.url && buffer.savedText == u.text {
+                buffer.savedText = u.previous
             }
-            refreshLive()
-            if case .failed(let error) = u.reason { reportSaveFailure(u.file, error) }
+        }
+        for u in unsaved {
+            switch u.reason {
+            case .changedOnDisk(let disk):
+                // Still that version: an earlier autosave failed, nobody changed it.
+                for buffer in openBuffers() where buffer.file.url == u.file.url && buffer.savedText != disk {
+                    buffer.externalConflict = disk
+                }
+                refreshLive()
+            case .failed(let error):
+                refreshLive()
+                reportSaveFailure(u.file, error)
+            }
         }
     }
 
