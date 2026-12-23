@@ -22,6 +22,9 @@ public final class NoteBuffer {
     /// The text before another app first changed the note, until the user has
     /// seen it (or undone it).
     public var beforeOthers: String?
+    /// In how many places that differs from what the other app left; counted when
+    /// it does, not on every redraw.
+    public internal(set) var placesChanged = 0
     public var isDirty: Bool { !(text as NSString).isEqual(to: savedText) }   // see AppState.isDirty
 
     public init(file: MarkdownFile, text: String) {

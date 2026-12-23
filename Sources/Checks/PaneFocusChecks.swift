@@ -73,6 +73,16 @@ private final class SplitHarness {
         return frag.layoutFragmentFrame.offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
     }
 
+    /// Whether the line `offset` is in is drawn on a green ground, past its text.
+    func isGreen(besideLineOf offset: Int, in tv: NSTextView) -> Bool {
+        guard let line = frame(of: offset, in: tv) else { return false }
+        let spot = NSRect(x: tv.bounds.maxX - 60, y: line.midY - 2, width: 4, height: 4)
+        guard let rep = tv.bitmapImageRepForCachingDisplay(in: spot) else { return false }
+        tv.cacheDisplay(in: spot, to: rep)
+        guard let c = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+        return c.greenComponent > c.redComponent + 0.03 && c.greenComponent > c.blueComponent + 0.02
+    }
+
     func scroll(_ tv: NSTextView, toLineOf offset: Int) {
         guard let f = frame(of: offset, in: tv) else { return }
         tv.scroll(NSPoint(x: 0, y: f.minY))
@@ -639,11 +649,14 @@ func outsideEditUndoChecks() {
         tool(theirs, vault, "A.md", h) { tv.string == theirs }
         expectEqual(tv.string, theirs, "setup: the tool's version is showing")
         expectEqual(s.placesChangedByOthers, [0..<35], "it says where")
+        expectEqual(s.tabs[0].buffer.placesChanged, 1, "and in how many places")
         expectEqual(tv.undoManager?.undoMenuItemTitle, "Undo Change by Another App", "and what ⌘Z takes back")
+        expect(h.isGreen(besideLineOf: 0, in: tv) && h.isGreen(besideLineOf: 20, in: tv), "the lines are marked on screen")
         tv.undoManager?.undo(); h.pump(1.2)
         expectEqual(tv.string, "mine " + a, "⌘Z takes the tool's change back")
         expectEqual(disk(vault, "A.md"), "mine " + a, "on disk too")
         expect(s.placesChangedByOthers.isEmpty, "and there's nothing left to look at")
+        expect(!h.isGreen(besideLineOf: 0, in: tv), "nor a mark")
         tv.undoManager?.redo(); h.pump(1.2)
         expectEqual(disk(vault, "A.md"), theirs, "⇧⌘Z puts it back")
         tv.undoManager?.undo(); h.pump(0.2); tv.undoManager?.undo(); h.pump(1.2)

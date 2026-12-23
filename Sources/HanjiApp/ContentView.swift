@@ -28,7 +28,7 @@ struct ContentView: View {
             }
         }
         .overlay { paletteOverlay }
-        .sheet(item: $uiState.history) { HistoryView(scope: $0) }
+        .sheet(item: $uiState.history) { HistoryView(scope: $0).id($0) }
         // On the window's content, not the file sidebar, which can be hidden (⌘B).
         .alert("Couldn\u{2019}t complete", isPresented: Binding(get: { fileErrorMessage != nil },
                                                                 set: { if !$0 { fileErrorMessage = nil } })) {
@@ -525,7 +525,7 @@ struct ContentView: View {
                     .padding(8).background(Color.orange.opacity(0.15))
                 }
                 if isActivePane, tab.buffer.beforeOthers != nil {
-                    let places = appState.placesChangedByOthers.count
+                    let places = tab.buffer.placesChanged
                     HStack(spacing: 12) {
                         Image(systemName: "pencil.and.outline").foregroundStyle(.green)
                         Text("Another app changed this note in \(places == 1 ? "1 place" : "\(places) places").").lineLimit(1)

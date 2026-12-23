@@ -24,6 +24,20 @@ final class ClickableTextView: NSTextView {
         onColumnChange?()
     }
 
+    /// Bands to colour behind the text: lines another app changed.
+    var markBands: ((NSRect) -> [NSRect])?
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        let bands = markBands?(rect) ?? []
+        guard !bands.isEmpty else { return }
+        NSColor.systemGreen.withAlphaComponent(0.16).setFill()
+        bands.forEach { $0.fill(using: .sourceOver) }
+        // The edge says it without the colour.
+        NSColor.systemGreen.setFill()
+        bands.forEach { NSRect(x: $0.minX, y: $0.minY, width: 3, height: $0.height).fill() }
+    }
+
     var onClick: ((Int) -> Bool)?
     var onBecameFirstResponder: (() -> Void)?
     var onResignedFirstResponder: (() -> Void)?
@@ -640,9 +654,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.storageDidProcessEditing(_:)),
                                                name: NSTextStorage.didProcessEditingNotification, object: textView.textStorage)
-        textView.textLayoutManager?.renderingAttributesValidator = { [weak coordinator = context.coordinator] tlm, fragment in
-            coordinator?.drawMarks(in: fragment, tlm)
-        }
+        textView.markBands = { [weak coordinator = context.coordinator] in coordinator?.markBands(in: $0) ?? [] }
         context.coordinator.markChanges(since: beforeOthers)
         context.coordinator.appliedReading = isReading
         context.coordinator.appliedLive = isLive
@@ -860,12 +872,11 @@ public struct MarkdownEditorView: NSViewRepresentable {
 
         /// Mark what's different from `before`; nil takes the marks away.
         func markChanges(since before: String?) {
-            guard let textView, let tlm = textView.textLayoutManager else { return }
+            guard let textView else { return }
             guard let before else {
                 guard markedSince != nil else { return }
                 markedSince = nil
                 changeMarks = []
-                tlm.invalidateRenderingAttributes(for: tlm.documentRange)
                 textView.needsDisplay = true
                 return
             }
@@ -873,23 +884,28 @@ public struct MarkdownEditorView: NSViewRepresentable {
             if let markedSince, markedSince == state { return }
             markedSince = state
             changeMarks = LineDiff(from: before, to: textView.string).changedRanges.filter { !$0.isEmpty }
-            tlm.invalidateRenderingAttributes(for: tlm.documentRange)
             textView.needsDisplay = true
         }
 
-        /// Colour the marked part of a fragment about to be drawn.
-        func drawMarks(in fragment: NSTextLayoutFragment, _ tlm: NSTextLayoutManager) {
-            guard !changeMarks.isEmpty, let tcs = tlm.textContentManager else { return }
-            let start = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.location)
-            let end = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.endLocation)
-            for mark in changeMarks where mark.lowerBound < end && start < mark.upperBound {
-                let r = mark.clamped(to: start..<end)
-                guard let from = tcs.location(tcs.documentRange.location, offsetBy: r.lowerBound),
-                      let to = tcs.location(from, offsetBy: r.count), let range = NSTextRange(location: from, end: to) else { continue }
-                tlm.addRenderingAttribute(.backgroundColor, value: Self.markColor, for: range)
+        /// Where the marked lines are in the part of the view being drawn: bands
+        /// across the column. Only looks at lines already laid out.
+        func markBands(in dirty: NSRect) -> [NSRect] {
+            guard !changeMarks.isEmpty, let textView, let tlm = textView.textLayoutManager, let tcs = tlm.textContentManager else { return [] }
+            let origin = textView.textContainerOrigin
+            let top = tlm.textLayoutFragment(for: CGPoint(x: 0, y: max(0, dirty.minY - origin.y)))?.rangeInElement.location
+            var bands: [NSRect] = []
+            tlm.enumerateTextLayoutFragments(from: top ?? tlm.documentRange.location) { fragment in
+                let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
+                guard frame.minY < dirty.maxY else { return false }
+                let start = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.location)
+                let end = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.endLocation)
+                if changeMarks.contains(where: { $0.lowerBound < end && start < $0.upperBound }) {
+                    bands.append(NSRect(x: origin.x - 8, y: frame.minY, width: textView.bounds.width - (origin.x - 8) * 2, height: frame.height))
+                }
+                return true
             }
+            return bands
         }
-        static let markColor = NSColor.systemGreen.withAlphaComponent(0.22)
 
         deinit {
             NotificationCenter.default.removeObserver(self)
@@ -970,6 +986,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
             restyle()
             settleLayoutBelowCaret()
             scheduleWidgetUpdate()
+            if !changeMarks.isEmpty { textView?.needsDisplay = true }   // the bands move with their lines
         }
 
         /// Lay out from the caret's line to the end now, not in the deferred widget
@@ -1487,6 +1504,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
         /// reserving the height each needs and hiding the raw source behind them.
         func updateWidgets() {
             guard let textView else { return }
+            defer { if !changeMarks.isEmpty { textView.needsDisplay = true } }
             let tlm = textView.textLayoutManager
             let tcs = tlm?.textContentManager as? NSTextContentStorage
             guard let tlm, let tcs, let storage = textView.textStorage else { clearOverlays(); return }

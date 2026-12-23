@@ -192,6 +192,9 @@ struct HanjiApp: App {
                     }
                 }
         }
+        // An address goes to the window there is (AppDelegate.application(_:open:));
+        // left to SwiftUI, each one opened another.
+        .handlesExternalEvents(matching: [])
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Note") { newNoteInTab() }

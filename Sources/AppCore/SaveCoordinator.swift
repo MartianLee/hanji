@@ -1,5 +1,6 @@
 import Foundation
 import VaultKit
+import MarkdownCore
 
 /// Puts open notes on disk: every write of a note's buffer, the order they
 /// happen in, and what became of each. It alone changes a buffer's saved text
@@ -144,6 +145,7 @@ public final class SaveCoordinator {
                 note.text = disk
                 note.savedText = disk
                 note.diskRevision += 1
+                if let before = note.beforeOthers { note.placesChanged = LineDiff(from: before, to: disk).changes.count }
             }
         }
         onChange()
