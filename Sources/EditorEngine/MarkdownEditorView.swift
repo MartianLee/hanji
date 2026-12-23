@@ -639,6 +639,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let textView = nsView.documentView as? NSTextView else { return }
+        let sameNote = note != nil && context.coordinator.parent.note === note
         context.coordinator.switchUndo(to: self)
         context.coordinator.sync(with: self)
         if LivePreviewStyler.baseFontSize != fontSize || LivePreviewStyler.lineHeightMultiple != lineHeight
@@ -657,8 +658,18 @@ public struct MarkdownEditorView: NSViewRepresentable {
         // this runs on every SwiftUI update of the editor — every keystroke — and
         // String's `!=` walked a long note ten times slower.
         let textWasReplaced = !(textView.string as NSString).isEqual(to: text)
+        // The same note, changed somewhere else (another app, the other pane): the
+        // view and the caret stay with their lines.
+        var held: (offset: Int, delta: CGFloat)?
         if textWasReplaced {
+            let selection = textView.selectedRange()
+            let shift = sameNote ? TextShift(from: textView.string, to: text) : nil
+            if let shift, let top = context.coordinator.scrollAnchor() { held = (shift.new(top.offset), top.delta) }
             textView.string = text
+            if let shift {
+                let start = shift.new(selection.location)
+                textView.setSelectedRange(NSRange(location: start, length: max(0, shift.new(NSMaxRange(selection)) - start)))
+            }
             context.coordinator.needsFullRestyle = true
             context.coordinator.refresh()
         }
@@ -694,6 +705,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
             if let caret = startCaret { textView.setSelectedRange(NSRange(location: max(0, min(caret, length)), length: 0)) }
             if let top = startTopLine { context.coordinator.scrollToTop(max(0, min(top, length)), delta: startTopDelta) }
             else { textView.scrollRangeToVisible(textView.selectedRange()) }
+        } else if let held {
+            context.coordinator.scrollToTop(held.offset, delta: held.delta)
         }
         context.coordinator.appliedStart = true
     }
@@ -978,7 +991,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
         /// starts, and how far past that line's top it's scrolled. The line, not
         /// its paragraph (a layout fragment is a whole paragraph): coming back to
         /// a long paragraph's start moved the view up by up to its height.
-        private func scrollAnchor() -> (offset: Int, delta: CGFloat)? {
+        func scrollAnchor() -> (offset: Int, delta: CGFloat)? {
             guard let tv = textView, let tlm = tv.textLayoutManager, let tcs = tlm.textContentManager else { return nil }
             let y = tv.visibleRect.minY - tv.textContainerOrigin.y
             guard let frag = tlm.textLayoutFragment(for: CGPoint(x: 0, y: max(0, y) + 1)) else { return nil }

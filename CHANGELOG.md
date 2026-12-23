@@ -31,6 +31,8 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   pressed again it goes to the start of the line, as in Obsidian (⇧⌘← selects the same way).
 - Numbered items' text lines up whatever the number — 1., 4. and 10. alike — and
   with the item's wrapped lines.
+- A note changed by another app while it's open — an AI tool, a sync — stays at
+  the lines you were on, caret included. It used to jump to its end.
 - ⌘Z only changes the note it's pressed in, and each note keeps its own undo
   while its tab stays open. After switching tabs it used to take the letters
   typed in one note out of another, which was then saved, or crash.

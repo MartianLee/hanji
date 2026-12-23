@@ -21,6 +21,7 @@ private struct SplitEditors: View {
                         onFocus: { appState.focusPane(pane.id) },
                         isLive: isActive,
                         onCaretMove: { appState.caretMoved(to: $0) },
+                        isReading: tab.isReading,
                         jumpsToTop: isActive && appState.pendingJumpToTop,
                         jumpTopLine: isActive ? appState.pendingJumpTopLine : nil,
                         jumpTopDelta: isActive ? appState.pendingJumpTopDelta : 0,
@@ -348,6 +349,84 @@ func renameKeepsPlaceChecks() {
     s.switchTab(bTab)
     h.pump(0.5)
     expectEqual(h.topLine(h.right), rightTop, "its tab, left and come back to, is where it was")
+}
+
+/// A note changed by another app while it's open: the view and the caret stay
+/// with the lines they were on. (They used to go to the end of the note.)
+func outsideEditKeepsPlaceChecks() {
+    let (vault, texts) = longNoteVault("outside", ["A.md": "Left", "B.md": "Right"])
+    defer { try? FileManager.default.removeItem(at: SearchIndex.indexFileURL(forVault: vault))
+            try? FileManager.default.removeItem(at: vault) }
+    let suite = "mk-outside-\(UUID().uuidString)"
+    let s = AppState(defaults: UserDefaults(suiteName: suite)!)
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    s.openVault(at: vault)
+    s.openNote(relativePath: "B.md", newTab: true)
+    s.openNote(relativePath: "A.md", newTab: true)
+    let (tb, ta) = (s.tabs[0].id, s.tabs[1].id)
+    guard let h = SplitHarness(s, panes: 1) else { return }
+    defer { h.window.close() }
+    let tv = h.left
+    /// Another app writes the note; wait for the editor to have it.
+    func write(_ text: String, _ file: String, shown: Bool = true) {
+        try? text.write(to: vault.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        let start = Date()
+        while shown ? tv.string != text : s.tabs[0].text != text, Date().timeIntervalSince(start) < 10 { h.pump(0.05) }
+        h.pump(0.5)
+    }
+    func check(_ text: String, _ why: String) {
+        expectEqual(tv.string == text, true, "setup: \(why)")
+        expectEqual(h.topLine(tv), offset(of: "## Left 100", in: text), "\(why): the view stays on its line")
+        expectEqual(tv.selectedRange().location, offset(of: "## Left 104", in: text) + 3, "\(why): so does the caret")
+        expectEqual(s.tabs[1].position.caret, tv.selectedRange().location, "\(why): and the tab knows")
+    }
+    var a = texts["A.md"]!
+    h.scroll(tv, toLineOf: offset(of: "## Left 100", in: a))
+    h.window.makeFirstResponder(tv)
+    tv.setSelectedRange(NSRange(location: offset(of: "## Left 104", in: a) + 3, length: 0)); h.pump()
+    a += "added at the end\n"; write(a, "A.md"); check(a, "added below")
+    a = "# New heading\n\nand a paragraph\n\n" + a; write(a, "A.md"); check(a, "added above")
+    a = a.replacingOccurrences(of: "text under 3\n", with: "") + "more\n"; write(a, "A.md"); check(a, "changed on both sides")
+
+    s.toggleReading(ta); h.pump(0.6)
+    h.scroll(tv, toLineOf: offset(of: "## Left 100", in: a))
+    a = "One more line\n" + a; write(a, "A.md")
+    expectEqual(h.topLine(tv), offset(of: "## Left 100", in: a), "reading: the view stays on its line")
+    s.toggleReading(ta); h.pump(0.6)
+
+    // A tab that isn't showing comes back to its line as well.
+    var b = texts["B.md"]!
+    s.switchTab(tb); h.pump(0.5)
+    h.scroll(tv, toLineOf: offset(of: "## Right 60", in: b))
+    h.click(tv, atLineOf: offset(of: "## Right 62", in: b)); h.pump(0.3)
+    let into = tv.selectedRange().location - offset(of: "## Right 62", in: b)
+    s.switchTab(ta); h.pump(0.5)
+    b = "new first line\n" + b; write(b, "B.md", shown: false)
+    s.switchTab(tb); h.pump(0.6)
+    expectEqual(h.topLine(tv), offset(of: "## Right 60", in: b), "a background tab: the same line")
+    expectEqual(tv.selectedRange().location, offset(of: "## Right 62", in: b) + into, "and caret")
+}
+
+/// The same note in both panes: typing in one leaves the other where it was.
+func otherPaneKeepsPlaceChecks() {
+    let (vault, texts) = longNoteVault("samenote", ["A.md": "Left"])
+    defer { try? FileManager.default.removeItem(at: SearchIndex.indexFileURL(forVault: vault))
+            try? FileManager.default.removeItem(at: vault) }
+    let suite = "mk-samenote-\(UUID().uuidString)"
+    let s = AppState(defaults: UserDefaults(suiteName: suite)!)
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    s.openVault(at: vault)
+    s.openNote(relativePath: "A.md", newTab: true)
+    s.splitRight()
+    guard let h = SplitHarness(s) else { return }
+    defer { h.window.close() }
+    let a = texts["A.md"]!
+    h.scroll(h.right, toLineOf: offset(of: "## Left 100", in: a))
+    h.click(h.left, atLineOf: 0)
+    h.left.setSelectedRange(NSRange(location: 0, length: 0))
+    h.type("x"); h.type("y"); h.pump(0.5)
+    expect(h.right.string.hasPrefix("xy"), "setup: typed in the left pane")
+    expectEqual(h.topLine(h.right), offset(of: "## Left 100", in: h.right.string), "the right one stays on its line")
 }
 
 private let undoNotes = ("alpha one\n", "bravo two, a different note\n")

@@ -249,11 +249,27 @@ public final class AppState: ObservableObject {
             }
         }
         for buffer in openBuffers() {
-            if let disk = try? vault.read(buffer.file) { saves.diskHolds(disk, for: buffer) }
+            guard let disk = try? vault.read(buffer.file) else { continue }
+            let before = buffer.text
+            saves.diskHolds(disk, for: buffer)
+            keepPlaces(in: buffer, from: before)
         }
         refreshLive()
         dedupeTabs()
         for pane in Array(panes) { closePaneIfEmpty(pane) }
+    }
+
+    /// The note's text was `before` until something outside changed it: every tab
+    /// on it stays with the lines it was left at.
+    private func keepPlaces(in buffer: NoteBuffer, from before: String) {
+        guard !(before as NSString).isEqual(to: buffer.text) else { return }
+        let shift = TextShift(from: before, to: buffer.text)
+        for pane in panes {
+            for idx in pane.tabs.indices where pane.tabs[idx].buffer === buffer {
+                pane.tabs[idx].position.caret = shift.new(pane.tabs[idx].position.caret)
+                pane.tabs[idx].position.top = pane.tabs[idx].position.top.map(shift.new)
+            }
+        }
     }
 
     /// Every open note's buffer, once each.
