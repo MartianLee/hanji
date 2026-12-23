@@ -6,6 +6,7 @@ import ExtensionSDK
 /// context snippets; updates when the note changes or the index refreshes.
 public struct BacklinksPlugin: Plugin {
     public static let id = "io.hanji.backlinks"
+    public static let displayName = "Backlinks"
     public init() {}
 
     public func activate(host: PluginHost) {

@@ -201,9 +201,8 @@ struct HanjiApp: App {
                     .keyboardShortcut("f", modifiers: [.command, .option])
                 Divider()
                 Button("Find and Replace in Vault…") {
-                    uiState.sidebarMode = .search
                     uiState.replaceVisible = true
-                    uiState.searchFocusToken += 1
+                    uiState.showSearch()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option, .shift])
             }
@@ -235,11 +234,8 @@ struct HanjiApp: App {
                     .keyboardShortcut("p", modifiers: .command)
                 Button("Quick Switcher") { uiState.palette = .files }
                     .keyboardShortcut("o", modifiers: .command)
-                Button("Search in Vault") {
-                    uiState.sidebarMode = .search
-                    uiState.searchFocusToken += 1
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("Search in Vault") { uiState.showSearch() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
             }
         }
         Settings {

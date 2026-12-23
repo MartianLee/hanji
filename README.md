@@ -84,7 +84,7 @@ To reproduce the tables:
   bold / links / `code` / tags inside cells (`[[note\|alias]]` works); the
   source comes back while the caret is in the table.
 - Editable inline file title; clicking a `[[wikilink]]` or `[text](note.md)`
-  opens the target note.
+  opens the target note, and `[text](https://…)` opens the page in your browser.
 - **Embeds**: `![[Note]]` (or `![[Note#Heading]]`) on its own line shows that
   note, rendered, in a card. **Link previews**: rest the pointer on a link with
   ⌘ held (in reading mode, without) to see the note in a popover.

@@ -1,14 +1,14 @@
 import Foundation
 import MarkdownCore
 
-/// What a click in the note acts on — links, `#tags`, footnote marks — kept
+/// What a click in the note acts on — links to notes and web pages, `#tags`, footnote marks — kept
 /// until the text changes: the pointer asks on every move.
 final class ClickTargets {
     private var text: NSString?
     private var links: [LinkRef] = []
     private var others: [Range<Int>] = []
 
-    /// The link a click at `offset` follows, as `handleClick` finds it.
+    /// The note link a click at `offset` follows, as `handleClick` finds it.
     func link(at offset: Int, in text: NSString) -> LinkRef? {
         refresh(text)
         return links.first { $0.range.lowerBound <= offset && offset < $0.range.upperBound }
@@ -30,6 +30,6 @@ final class ClickTargets {
             default: return nil
             }
         }
-        others = Tags.occurrences(in: s).map(\.range) + footnotes
+        others = Tags.occurrences(in: s).map(\.range) + footnotes + WebLinks.links(in: s).map(\.range)
     }
 }

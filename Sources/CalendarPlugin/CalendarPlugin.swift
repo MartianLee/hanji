@@ -60,7 +60,7 @@ struct CalendarView: View {
                 .font(.callout.weight(.medium))
                 .frame(maxWidth: .infinity)
             Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.plain)
-            Button("오늘") { month = Date() }
+            Button("Today") { month = Date() }
                 .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(Color.accentColor)

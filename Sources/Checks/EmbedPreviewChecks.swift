@@ -84,7 +84,7 @@ func editorClickableChecks() {
     expect(c.isClickable(at: ns.range(of: "[^1]").location + 2), "a footnote mark")
     expect(c.isClickable(at: ns.range(of: "[^1]:").location + 1), "a footnote label")
     expect(!c.isClickable(at: ns.range(of: "See").location), "plain text")
-    expect(!c.isClickable(at: ns.range(of: "https").location), "an external link isn't followed, so no hand")
+    expect(c.isClickable(at: ns.range(of: "https").location), "a web link")
     h.type("x")
     expect(c.isClickable(at: ns.range(of: "Plan").location + 1), "still right after an edit")
 }

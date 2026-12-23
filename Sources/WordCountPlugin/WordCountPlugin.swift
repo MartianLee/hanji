@@ -13,6 +13,7 @@ public enum WordCounter {
 
 public struct WordCountPlugin: Plugin {
     public static let id = "io.hanji.wordcount"
+    public static let displayName = "Word Count"
     public init() {}
 
     public func activate(host: PluginHost) {

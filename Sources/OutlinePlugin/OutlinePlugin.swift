@@ -7,6 +7,7 @@ import MarkdownCore
 /// and the heading of the section being read is highlighted.
 public struct OutlinePlugin: Plugin {
     public static let id = "io.hanji.outline"
+    public static let displayName = "Outline"
     public init() {}
 
     public func activate(host: PluginHost) {

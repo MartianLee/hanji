@@ -28,6 +28,19 @@ struct ContentView: View {
             }
         }
         .overlay { paletteOverlay }
+        // On the window's content, not the file sidebar, which can be hidden (⌘B).
+        .alert("Couldn\u{2019}t complete", isPresented: Binding(get: { fileErrorMessage != nil },
+                                                                set: { if !$0 { fileErrorMessage = nil } })) {
+            Button("OK", role: .cancel) { fileErrorMessage = nil }
+        } message: {
+            Text(fileErrorMessage ?? "")
+        }
+        .alert(appState.notice?.title ?? "", isPresented: Binding(get: { appState.notice != nil },
+                                                                  set: { if !$0 { appState.notice = nil } })) {
+            Button("OK", role: .cancel) { appState.notice = nil }
+        } message: {
+            Text(appState.notice?.message ?? "")
+        }
         .modifier(HiddenToolbarTitle())
     }
 
@@ -172,18 +185,6 @@ struct ContentView: View {
             Text(deleteTargets.count == 1
                  ? "\u{201C}\(displayName(deleteTargets[0]))\u{201D} will be moved to the Trash."
                  : "\(deleteTargets.count) items will be moved to the Trash.")
-        }
-        .alert("Couldn\u{2019}t complete", isPresented: Binding(get: { fileErrorMessage != nil },
-                                                                set: { if !$0 { fileErrorMessage = nil } })) {
-            Button("OK", role: .cancel) { fileErrorMessage = nil }
-        } message: {
-            Text(fileErrorMessage ?? "")
-        }
-        .alert(appState.notice?.title ?? "", isPresented: Binding(get: { appState.notice != nil },
-                                                                  set: { if !$0 { appState.notice = nil } })) {
-            Button("OK", role: .cancel) { appState.notice = nil }
-        } message: {
-            Text(appState.notice?.message ?? "")
         }
     }
 
@@ -501,9 +502,7 @@ struct ContentView: View {
                 let fileURL = isActivePane ? (appState.selectedFile?.url ?? tab.file.url) : tab.file.url
                 InlineTitleView(fileURL: fileURL, maxLineWidth: readableWidth,
                                 font: EditorFonts.boldText(appState.textFont, size: 28),
-                                isReadOnly: tab.isReading, rename: { url, newName in
-                    _ = try? appState.rename(url, to: newName)
-                }, enterBody: { appState.pendingCursorOffset = 0 },
+                                isReadOnly: tab.isReading, rename: { appState.renameFromTitle($0, to: $1) }, enterBody: { appState.pendingCursorOffset = 0 },
                    onFocus: { appState.focusPane(pane.id) },
                    focusRequest: uiState.titleFocusToken, takesFocusRequests: isActivePane)
                 if isActivePane, appState.externalConflict != nil {
@@ -535,6 +534,7 @@ struct ContentView: View {
                     linkTargets: { appState.linkTargets },
                     // ⌘-click opens the link in a new tab, as in Obsidian.
                     onOpenLink: { appState.openLink($0, newTab: NSEvent.modifierFlags.contains(.command)) },
+                    onOpenURL: { NSWorkspace.shared.open($0) },
                     onFocus: { appState.focusPane(pane.id) },
                     isLive: isActivePane,
                     onOpenTag: { uiState.search("#" + $0) },

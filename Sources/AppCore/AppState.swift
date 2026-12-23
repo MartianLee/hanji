@@ -1425,6 +1425,14 @@ public final class AppState: ObservableObject {
         return newURL
     }
 
+    /// Rename a note from its inline title, which goes back to the note's name
+    /// when the new one can't be used — so say why.
+    public func renameFromTitle(_ url: URL, to newName: String) {
+        do { try rename(url, to: newName) } catch {
+            notice = Notice(title: "Couldn\u{2019}t rename note", message: error.localizedDescription)
+        }
+    }
+
     /// Move a note or folder into another folder; if the moved note is open in a
     /// tab, update that tab in place (no duplicate/stale tab).
     @discardableResult

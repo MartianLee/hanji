@@ -150,20 +150,23 @@ struct PeriodicSettingsView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Enabled", isOn: draft.enabled)
-                LabeledContent("Folder") {
-                    CompletionField(placeholder: "vault root", text: draft.folder, candidates: folders)
-                }
-                LabeledContent("Format") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        TextField(PeriodicConfig.defaults(kind).format, text: draft.format)
-                        Text(preview(kind)).font(.caption).foregroundStyle(.secondary)
+                // Not the switch itself: a period that's off must be able to come back on.
+                Group {
+                    LabeledContent("Folder") {
+                        CompletionField(placeholder: "vault root", text: draft.folder, candidates: folders)
+                    }
+                    LabeledContent("Format") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            TextField(PeriodicConfig.defaults(kind).format, text: draft.format)
+                            Text(preview(kind)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    LabeledContent("Template") {
+                        CompletionField(placeholder: "none", text: draft.template, candidates: templates)
                     }
                 }
-                LabeledContent("Template") {
-                    CompletionField(placeholder: "none", text: draft.template, candidates: templates)
-                }
+                .disabled(!draft.wrappedValue.enabled)
             }
-            .disabled(!draft.wrappedValue.enabled)
         } label: {
             Text(kind.rawValue.capitalized).font(.headline)
         }

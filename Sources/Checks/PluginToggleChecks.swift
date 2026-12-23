@@ -24,7 +24,7 @@ func pluginToggleChecks() {
     pm.activate([WordCountPlugin(), BacklinksPlugin()], host: host)
 
     expectEqual(pm.plugins.map(\.id), ["io.hanji.wordcount", "io.hanji.backlinks"], "roster registered")
-    expectEqual(pm.plugins.first?.displayName, "wordcount", "default displayName = last id component")
+    expectEqual(pm.plugins.first?.displayName, "Word Count", "the plugin's own display name")
     expectEqual(pm.statusItems.count, 1, "wordcount status item active")
     expectEqual(pm.sidebar.count, 1, "backlinks sidebar active")
     expect(pm.isEnabled("io.hanji.backlinks"), "enabled by default")

@@ -465,6 +465,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
     public var linkTargets: (() -> [String])?
     /// Called when a wiki/markdown link is clicked, with the raw link target.
     public var onOpenLink: ((String) -> Void)?
+    /// Called when a web or mail link (`WebLinks`) is clicked.
+    public var onOpenURL: ((URL) -> Void)?
     /// Called when a `#tag` is clicked, with the tag's name (no `#`).
     public var onOpenTag: ((String) -> Void)?
     /// Called when the editor text view becomes first responder (user clicks or tabs into it).
@@ -511,7 +513,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
                 lineHeight: CGFloat = 1.3, maxLineWidth: CGFloat? = nil,
                 textFont: String = "", codeFont: String = "",
                 linkTargets: (() -> [String])? = nil,
-                onOpenLink: ((String) -> Void)? = nil,
+                onOpenLink: ((String) -> Void)? = nil, onOpenURL: ((URL) -> Void)? = nil,
                 onFocus: (() -> Void)? = nil, isLive: Bool = true,
                 onOpenTag: ((String) -> Void)? = nil,
                 onCaretMove: ((Int) -> Void)? = nil,
@@ -545,6 +547,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
         self.codeFont = codeFont
         self.linkTargets = linkTargets
         self.onOpenLink = onOpenLink
+        self.onOpenURL = onOpenURL
         self.onFocus = onFocus
     }
 
@@ -1316,6 +1319,12 @@ public struct MarkdownEditorView: NSViewRepresentable {
             if let onOpenLink, let text = textView?.string,
                let ref = LinkParser.links(in: text).first(where: { $0.range.lowerBound <= index && index < $0.range.upperBound }) {
                 onOpenLink(ref.target)
+                return true
+            }
+            // And one to a web page opens it.
+            if let onOpenURL = parent.onOpenURL, let text = textView?.string,
+               let link = WebLinks.links(in: text).first(where: { $0.range.contains(index) }) {
+                onOpenURL(link.url)
                 return true
             }
             if !parent.isReading,

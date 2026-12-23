@@ -31,8 +31,14 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   pressed again it goes to the start of the line, as in Obsidian (⇧⌘← selects the same way).
 - Numbered items' text lines up whatever the number — 1., 4. and 10. alike — and
   with the item's wrapped lines.
+- Clicking a web or mail link (`[text](https://…)`, `mailto:`) opens it. It
+  looked like a link but only placed the caret.
+- A title that can't be used (another note has the name) says why, instead of
+  quietly going back to the old one.
 
 ### Workspace
+- ⇧⌘F, ⌥⇧⌘F and a clicked `#tag` show the file sidebar when it's hidden. Alerts
+  show with it hidden too.
 - ⌘T opens an empty "New tab" instead of creating an Untitled note, as in
   Obsidian; the next note opened (⌘P, ⌘O, a link) fills it. ⌘N still creates
   a note.
@@ -65,6 +71,11 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   before showing it, the first search index grows in step with the vault instead
   of far faster, and a burst of saves costs at most one more scan. The file tree
   is refreshed in the background after a save (#23, #6).
+
+### Plugins
+- Settings ▸ Journal: a period that's switched off can be switched on again.
+- Proper names in Settings ▸ Plugins, and no Korean left in the English interface
+  (Calendar's Today, the query error).
 
 ## [0.1.0] - 2026-09-26
 

@@ -25,7 +25,15 @@ final class UIState: ObservableObject {
     /// Show the sidebar's search with `query` in it.
     func search(_ query: String) {
         sidebarMode = .search
+        leftSidebarVisible = true
         searchRequest = query
+    }
+    /// Show the search panel, with the keyboard in its field. The sidebar may
+    /// have been hidden (⌘B).
+    func showSearch() {
+        sidebarMode = .search
+        leftSidebarVisible = true
+        searchFocusToken += 1
     }
     /// Whether the search panel shows its replace row (⌥⇧⌘F, or the toggle).
     @Published var replaceVisible = false
