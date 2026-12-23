@@ -16,6 +16,12 @@ public final class NoteBuffer {
     /// The file vanished while the note had unsaved edits; saving is paused until
     /// the user saves it again or closes it (or the file comes back).
     public var missingOnDisk = false
+    /// Goes up each time the text is replaced by what's on disk: the editor
+    /// takes that as an edit, which ⌘Z takes back.
+    public internal(set) var diskRevision = 0
+    /// The text before another app first changed the note, until the user has
+    /// seen it (or undone it).
+    public var beforeOthers: String?
     public var isDirty: Bool { !(text as NSString).isEqual(to: savedText) }   // see AppState.isDirty
 
     public init(file: MarkdownFile, text: String) {

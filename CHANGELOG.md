@@ -33,6 +33,9 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   with the item's wrapped lines.
 - A note changed by another app while it's open — an AI tool, a sync — stays at
   the lines you were on, caret included. It used to jump to its end.
+- What another app changes in an open note is marked in green, with a bar that
+  steps through the places, and ⌘Z takes it back like any edit of your own. ⌘Z
+  also brings back edits given up with "Reload from disk".
 - ⌘Z only changes the note it's pressed in, and each note keeps its own undo
   while its tab stays open. After switching tabs it used to take the letters
   typed in one note out of another, which was then saved, or crash.

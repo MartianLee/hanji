@@ -11,7 +11,14 @@ public final class AppState: ObservableObject {
     @Published public var selectedFile: MarkdownFile?
     // The open note's working fields. They mirror its NoteBuffer — shared with
     // any other tab on the same note — and write straight through to it.
-    @Published public var activeText: String = "" { didSet { liveBuffer?.text = activeText } }
+    @Published public var activeText: String = "" {
+        didSet {
+            guard let note = liveBuffer else { return }
+            note.text = activeText
+            // Undone, or put back by hand: nothing of theirs is left to look at.
+            if let before = note.beforeOthers, (before as NSString).isEqual(to: activeText) { note.beforeOthers = nil }
+        }
+    }
     /// Disk baseline of the open note; the buffer is dirty when it differs.
     @Published public var savedText: String = "" { didSet { liveBuffer?.savedText = savedText } }
     /// External (on-disk) version of the open note awaiting conflict resolution.
@@ -251,7 +258,7 @@ public final class AppState: ObservableObject {
         for buffer in openBuffers() {
             guard let disk = try? vault.read(buffer.file) else { continue }
             let before = buffer.text
-            saves.diskHolds(disk, for: buffer)
+            saves.diskHolds(disk, for: buffer, byOthers: !OwnWrites.shared.wrote(disk, to: buffer.file.url))
             keepPlaces(in: buffer, from: before)
         }
         refreshLive()
@@ -951,6 +958,28 @@ public final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Changes by other apps
+
+    /// Where the open note differs from what it was before another app changed
+    /// it, in order; empty when none did, or that was undone or dismissed.
+    public var placesChangedByOthers: [Range<Int>] {
+        guard let note = liveBuffer, let before = note.beforeOthers else { return [] }
+        return LineDiff(from: before, to: note.text).changedRanges
+    }
+
+    /// Go to the next of those places below the caret, or back to the first.
+    public func showNextChangeByOthers() {
+        let places = placesChangedByOthers
+        pendingCursorOffset = (places.first { $0.lowerBound > liveCaret } ?? places.first)?.lowerBound
+    }
+
+    /// The user has seen what the other app changed.
+    public func dismissChangesByOthers() {
+        guard let note = liveBuffer else { return }
+        objectWillChange.send()
+        note.beforeOthers = nil
+    }
+
     // MARK: - Pinned tabs
 
     /// Pin or unpin a tab (in any pane).
@@ -1186,6 +1215,7 @@ public final class AppState: ObservableObject {
             // undoing it puts them while the files are still there to compare.
             let restored = links.map { (url: place(of: $0.url, moving: to, to: from), previous: $0.previous, replaced: $0.replaced) }
             // The move first: if it can't happen, the links still name the note.
+            OwnWrites.shared.willRemove(to)
             do { try fm.moveItem(at: to, to: from) } catch {
                 let why = (error as? CocoaError)?.code == .fileWriteFileExists
                     ? "There\u{2019}s another \u{201C}\(from.lastPathComponent)\u{201D} in its old place. Move or rename that one in Finder first: done in Hanji, it would be the next thing undone."

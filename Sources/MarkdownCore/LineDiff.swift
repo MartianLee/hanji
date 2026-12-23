@@ -59,6 +59,35 @@ public struct LineDiff {
         return out
     }
 
+    /// The changes as edits of the old text, UTF-16 ranges in order: made last
+    /// one first, they give the new text.
+    public var edits: [(range: NSRange, text: String)] {
+        changes.map { change in
+            let lines = change.new.map(new.string)
+            if change.old.upperBound < old.count {
+                let start = old.starts[change.old.lowerBound]
+                return (NSRange(location: start, length: old.starts[change.old.upperBound] - start),
+                        lines.map { $0 + "\n" }.joined())
+            }
+            // To the end, where the last line has no "\n": the one before goes along.
+            guard change.old.lowerBound > 0 else {
+                return (NSRange(location: 0, length: old.text.length), lines.joined(separator: "\n"))
+            }
+            let start = change.old.isEmpty ? old.text.length : old.starts[change.old.lowerBound] - 1
+            return (NSRange(location: start, length: old.text.length - start), lines.map { "\n" + $0 }.joined())
+        }
+    }
+
+    /// Where the changes are in the new text, whole lines; empty where lines
+    /// are gone.
+    public var changedRanges: [Range<Int>] {
+        changes.map { change in
+            guard change.new.lowerBound < new.count else { return new.text.length..<new.text.length }
+            let start = new.starts[change.new.lowerBound]
+            return start..<(change.new.isEmpty ? start : new.range(change.new.upperBound - 1).upperBound)
+        }
+    }
+
     public init(from oldText: String, to newText: String) {
         old = Lines(oldText)
         new = Lines(newText)

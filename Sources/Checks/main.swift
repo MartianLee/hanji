@@ -77,6 +77,7 @@ runChecks([
     ("TabSwitchKeepsPlace", tabSwitchKeepsPlaceChecks),
     ("TextShift", textShiftChecks),
     ("OutsideEditKeepsPlace", outsideEditKeepsPlaceChecks),
+    ("OutsideEditUndo", outsideEditUndoChecks),
     ("OtherPaneKeepsPlace", otherPaneKeepsPlaceChecks),
     ("RenameKeepsPlace", renameKeepsPlaceChecks),
     ("TabPosition", tabPositionChecks),

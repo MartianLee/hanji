@@ -452,6 +452,12 @@ public struct MarkdownEditorView: NSViewRepresentable {
     /// What `text` belongs to: the same object for as long as it's the same note.
     /// One editor shows note after note, and undo is kept apart by this.
     public var note: AnyObject?
+    /// Goes up when `text` was replaced by another version from disk. The editor
+    /// makes that an edit of its own, so ⌘Z takes it back; text replaced in any
+    /// other way starts the note's undo over.
+    public var diskRevision: Int
+    /// The note before another app changed it: what's different since is marked.
+    public var beforeOthers: String?
     public var renderers: RendererRegistry?
     public var vaultRoot: URL?
     @Binding public var cursorOffset: Int?
@@ -511,7 +517,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
     /// previews; nil when there's no such note.
     public var notePreview: ((String) -> NotePreview?)?
 
-    public init(text: Binding<String>, note: AnyObject? = nil, renderers: RendererRegistry? = nil, vaultRoot: URL? = nil,
+    public init(text: Binding<String>, note: AnyObject? = nil,
+                diskRevision: Int = 0, beforeOthers: String? = nil, renderers: RendererRegistry? = nil, vaultRoot: URL? = nil,
                 cursorOffset: Binding<Int?> = .constant(nil), fontSize: CGFloat = 15,
                 lineHeight: CGFloat = 1.3, maxLineWidth: CGFloat? = nil,
                 textFont: String = "", codeFont: String = "",
@@ -541,6 +548,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
         self.isReading = isReading
         self._text = text
         self.note = note
+        self.diskRevision = diskRevision
+        self.beforeOthers = beforeOthers
         self.renderers = renderers
         self.vaultRoot = vaultRoot
         self._cursorOffset = cursorOffset
@@ -631,6 +640,10 @@ public struct MarkdownEditorView: NSViewRepresentable {
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.storageDidProcessEditing(_:)),
                                                name: NSTextStorage.didProcessEditingNotification, object: textView.textStorage)
+        textView.textLayoutManager?.renderingAttributesValidator = { [weak coordinator = context.coordinator] tlm, fragment in
+            coordinator?.drawMarks(in: fragment, tlm)
+        }
+        context.coordinator.markChanges(since: beforeOthers)
         context.coordinator.appliedReading = isReading
         context.coordinator.appliedLive = isLive
         context.coordinator.refresh()
@@ -640,7 +653,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let textView = nsView.documentView as? NSTextView else { return }
         let sameNote = note != nil && context.coordinator.parent.note === note
-        context.coordinator.switchUndo(to: self)
+        let base = context.coordinator.switchUndo(to: self)
         context.coordinator.sync(with: self)
         if LivePreviewStyler.baseFontSize != fontSize || LivePreviewStyler.lineHeightMultiple != lineHeight
             || LivePreviewStyler.textFont != textFont || LivePreviewStyler.codeFont != codeFont {
@@ -665,7 +678,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
             let selection = textView.selectedRange()
             let shift = sameNote ? TextShift(from: textView.string, to: text) : nil
             if let shift, let top = context.coordinator.scrollAnchor() { held = (shift.new(top.offset), top.delta) }
-            textView.string = text
+            if let base { context.coordinator.takeDiskText(text, over: base) } else { textView.string = text }
             if let shift {
                 let start = shift.new(selection.location)
                 textView.setSelectedRange(NSRange(location: start, length: max(0, shift.new(NSMaxRange(selection)) - start)))
@@ -673,6 +686,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
             context.coordinator.needsFullRestyle = true
             context.coordinator.refresh()
         }
+        context.coordinator.markChanges(since: beforeOthers)
         // After the swap above: a tab switch hands over a new note and possibly a
         // new mode at once, and the old note's top line means nothing in the new one.
         if context.coordinator.appliedReading != isReading {
@@ -772,6 +786,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
             let manager = UndoManager()
             /// The note as it was when the editor went on to another one.
             var textWhenLeft: String?
+            /// The version from disk the steps go up to.
+            var diskRevision = 0
         }
         private lazy var undo = undo(for: parent.note)
 
@@ -786,28 +802,94 @@ public struct MarkdownEditorView: NSViewRepresentable {
         public func undoManager(for view: NSTextView) -> UndoManager? { undo.manager }
 
         /// Before the editor takes `view`'s note and text. An undo step is a range
-        /// and the text to put there, so it only fits the text it was made in: a
-        /// note that changed any other way (a reload from disk, a rewritten link,
-        /// typing in the other pane) starts over with nothing to undo.
-        func switchUndo(to view: MarkdownEditorView) {
-            guard let textView else { return }
-            let shown = textView.string as NSString
+        /// and the text to put there, so it only fits the text it was made in. A
+        /// newer version from disk goes on top of the steps there are: this
+        /// returns the text they fit, for `takeDiskText`. A note that changed any
+        /// other way (typing in the other pane) starts over with nothing to undo.
+        func switchUndo(to view: MarkdownEditorView) -> String? {
+            guard let textView else { return nil }
+            let shown = textView.string
             let next = undo(for: view.note)
-            guard next !== undo else {
-                if !shown.isEqual(to: view.text) {
-                    textView.breakUndoCoalescing()
-                    undo.manager.removeAllActions()
-                }
+            let isNew = view.diskRevision != next.diskRevision
+            next.diskRevision = view.diskRevision
+            let fits = next === undo ? shown : next.textWhenLeft
+            if next !== undo {
+                textView.breakUndoCoalescing()
+                undo.textWhenLeft = shown
+                next.textWhenLeft = nil
+                undo = next
+            }
+            if let fits, (fits as NSString).isEqual(to: view.text) { return nil }
+            textView.breakUndoCoalescing()
+            if let fits, isNew { return fits }
+            next.manager.removeAllActions()
+            return nil
+        }
+
+        /// Make `base` into `text`, a version from disk, as one undoable edit.
+        func takeDiskText(_ text: String, over base: String) {
+            guard let textView, let storage = textView.textStorage else { return }
+            if !(textView.string as NSString).isEqual(to: base) { textView.string = base }
+            let edits = LineDiff(from: base, to: text).edits
+            let wasEditable = textView.isEditable
+            textView.isEditable = true               // reading mode
+            isTakingDiskText = true
+            defer { textView.isEditable = wasEditable; isTakingDiskText = false }
+            if textView.shouldChangeText(inRanges: edits.map { NSValue(range: $0.range) },
+                                         replacementStrings: edits.map(\.text)) {
+                storage.beginEditing()
+                for edit in edits.reversed() { storage.replaceCharacters(in: edit.range, with: edit.text) }
+                storage.endEditing()
+                textView.didChangeText()
+                if parent.beforeOthers != nil { undo.manager.setActionName("Change by Another App") }
+                textView.breakUndoCoalescing()
+            }
+            if !(textView.string as NSString).isEqual(to: text) {
+                textView.string = text
+                undo.manager.removeAllActions()
+            }
+        }
+        /// The note already has the text being put in the view.
+        private var isTakingDiskText = false
+
+        // MARK: What another app changed
+
+        /// The changed lines, kept in place as the text is edited around them.
+        private(set) var changeMarks: [Range<Int>] = []
+        private var markedSince: (before: String, revision: Int, note: ObjectIdentifier?)?
+
+        /// Mark what's different from `before`; nil takes the marks away.
+        func markChanges(since before: String?) {
+            guard let textView, let tlm = textView.textLayoutManager else { return }
+            guard let before else {
+                guard markedSince != nil else { return }
+                markedSince = nil
+                changeMarks = []
+                tlm.invalidateRenderingAttributes(for: tlm.documentRange)
+                textView.needsDisplay = true
                 return
             }
-            textView.breakUndoCoalescing()
-            undo.textWhenLeft = textView.string
-            if next.textWhenLeft.map({ !($0 as NSString).isEqual(to: view.text) }) ?? true {
-                next.manager.removeAllActions()
-            }
-            next.textWhenLeft = nil
-            undo = next
+            let state = (before, parent.diskRevision, parent.note.map(ObjectIdentifier.init))
+            if let markedSince, markedSince == state { return }
+            markedSince = state
+            changeMarks = LineDiff(from: before, to: textView.string).changedRanges.filter { !$0.isEmpty }
+            tlm.invalidateRenderingAttributes(for: tlm.documentRange)
+            textView.needsDisplay = true
         }
+
+        /// Colour the marked part of a fragment about to be drawn.
+        func drawMarks(in fragment: NSTextLayoutFragment, _ tlm: NSTextLayoutManager) {
+            guard !changeMarks.isEmpty, let tcs = tlm.textContentManager else { return }
+            let start = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.location)
+            let end = tcs.offset(from: tcs.documentRange.location, to: fragment.rangeInElement.endLocation)
+            for mark in changeMarks where mark.lowerBound < end && start < mark.upperBound {
+                let r = mark.clamped(to: start..<end)
+                guard let from = tcs.location(tcs.documentRange.location, offsetBy: r.lowerBound),
+                      let to = tcs.location(from, offsetBy: r.count), let range = NSTextRange(location: from, end: to) else { continue }
+                tlm.addRenderingAttribute(.backgroundColor, value: Self.markColor, for: range)
+            }
+        }
+        static let markColor = NSColor.systemGreen.withAlphaComponent(0.22)
 
         deinit {
             NotificationCenter.default.removeObserver(self)
@@ -1748,6 +1830,11 @@ public struct MarkdownEditorView: NSViewRepresentable {
                     : r.upperBound >= oldEnd ? r.upperBound + delta : NSMaxRange(edit)
                 return lo < hi ? lo..<hi : nil
             }
+            changeMarks = changeMarks.compactMap { r in
+                let lo = moved(r.lowerBound), hi = r.upperBound < start ? r.upperBound
+                    : r.upperBound >= oldEnd ? r.upperBound + delta : NSMaxRange(edit)
+                return lo < hi ? lo..<hi : nil
+            }
             markerLines = Dictionary(markerLines.compactMap { line, placement in
                 line < start || line >= oldEnd ? (moved(line), placement) : nil
             }, uniquingKeysWith: { first, _ in first })
@@ -1883,6 +1970,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
         public func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             linkPreview.close()
+            guard !isTakingDiskText else { return }
             parent.text = textView.string
             revealCaret = true
             lastCaretParagraph = (textView.string as NSString).paragraphRange(for: textView.selectedRange())

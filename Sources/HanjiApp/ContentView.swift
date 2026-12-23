@@ -515,6 +515,18 @@ struct ContentView: View {
                     }
                     .padding(8).background(Color.orange.opacity(0.15))
                 }
+                if isActivePane, tab.buffer.beforeOthers != nil {
+                    let places = appState.placesChangedByOthers.count
+                    HStack(spacing: 12) {
+                        Image(systemName: "pencil.and.outline").foregroundStyle(.green)
+                        Text("Another app changed this note in \(places == 1 ? "1 place" : "\(places) places").").lineLimit(1)
+                        Spacer()
+                        Button("Next") { appState.showNextChangeByOthers() }.help("Go to the next change")
+                        Button { appState.dismissChangesByOthers() } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain).help("Done looking").accessibilityLabel("Dismiss")
+                    }
+                    .padding(8).background(Color.green.opacity(0.12))
+                }
                 if isActivePane, appState.missingOnDisk {
                     HStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -527,6 +539,7 @@ struct ContentView: View {
                 }
                 MarkdownEditorView(
                     text: isActivePane ? $appState.activeText : .constant(tab.text), note: tab.buffer,
+                    diskRevision: tab.buffer.diskRevision, beforeOthers: tab.buffer.beforeOthers,
                     renderers: appState.rendererRegistry, vaultRoot: appState.vaultRoot,
                     cursorOffset: $appState.pendingCursorOffset, fontSize: CGFloat(appState.fontSize),
                     lineHeight: CGFloat(appState.lineHeight), maxLineWidth: readableWidth,

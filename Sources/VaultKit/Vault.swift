@@ -36,6 +36,7 @@ public struct Vault {
     /// A symlinked note is written through to its target (replacing the link
     /// itself fails), and the temp file never outlives a failed write.
     public func write(_ text: String, to file: MarkdownFile) throws {
+        OwnWrites.shared.willWrite(text, to: file.url)
         let target = file.url.resolvingSymlinksInPath()
         let tmp = try stage(text, in: target.deletingLastPathComponent())
         do {
@@ -59,6 +60,7 @@ public struct Vault {
         let tmp = try stage(text, in: file.url.deletingLastPathComponent())
         do {
             let trashed = try delete(file.url)
+            OwnWrites.shared.willWrite(text, to: file.url)
             do { try fm.moveItem(at: tmp, to: file.url) } catch {
                 if let trashed { try putBack(trashed, to: file.url, after: error) }
                 throw error
@@ -74,6 +76,7 @@ public struct Vault {
     /// Trash for it, and returns if the item can't come back after all.
     public func restoreFromTrash(_ trashed: URL, to original: URL) throws {
         let displaced = fm.fileExists(atPath: original.path) ? try delete(original) : nil
+        if let text = try? String(contentsOf: trashed, encoding: .utf8) { OwnWrites.shared.willWrite(text, to: original) }
         do { try fm.moveItem(at: trashed, to: original) } catch {
             if let displaced { try putBack(displaced, to: original, after: error) }
             throw error

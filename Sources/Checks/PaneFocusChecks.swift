@@ -17,6 +17,7 @@ private struct SplitEditors: View {
                 if let tab = pane.tabs.first(where: { $0.id == pane.activeTabID }) {
                     MarkdownEditorView(
                         text: isActive ? $appState.activeText : .constant(tab.text), note: tab.buffer,
+                        diskRevision: tab.buffer.diskRevision, beforeOthers: tab.buffer.beforeOthers,
                         cursorOffset: $appState.pendingCursorOffset,
                         onFocus: { appState.focusPane(pane.id) },
                         isLive: isActive,
@@ -608,5 +609,86 @@ func undoRandomChecks() {
             while tv.undoManager?.canUndo == true, guardrail > 0 { tv.undoManager?.undo(); h.pump(0.01); guardrail -= 1 }
             expectEqual(tv.string, start, "undoing everything ends where note \(i) started")
         }
+    }
+}
+
+/// What another app writes into an open note is an edit like any other: ⌘Z
+/// takes it back, on disk as well, and what was typed before it stays undoable.
+func outsideEditUndoChecks() {
+    func disk(_ v: URL, _ n: String) -> String { (try? String(contentsOf: v.appendingPathComponent(n), encoding: .utf8)) ?? "?" }
+    func tool(_ text: String, _ v: URL, _ n: String, _ h: SplitHarness, until: () -> Bool) {
+        try? text.write(to: v.appendingPathComponent(n), atomically: true, encoding: .utf8)
+        let start = Date()
+        while !until(), Date().timeIntervalSince(start) < 10 { h.pump(0.05) }
+        h.pump(0.3)
+    }
+    func type(_ s: String, _ tv: NSTextView, _ h: SplitHarness) {
+        h.window.makeFirstResponder(tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.insertText(s, replacementRange: tv.selectedRange()); h.pump(1.2)
+    }
+    let (a, b) = undoNotes
+    undoScenario { s, vault, ta, tb in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        let tv = h.left
+        type("mine ", tv, h)
+        expectEqual(disk(vault, "A.md"), "mine " + a, "setup: saved")
+        expect(s.placesChangedByOthers.isEmpty, "our own save is no one else's change")
+        let theirs = "mine alpha ONE\nand a line of theirs\n"
+        tool(theirs, vault, "A.md", h) { tv.string == theirs }
+        expectEqual(tv.string, theirs, "setup: the tool's version is showing")
+        expectEqual(s.placesChangedByOthers, [0..<35], "it says where")
+        expectEqual(tv.undoManager?.undoMenuItemTitle, "Undo Change by Another App", "and what ⌘Z takes back")
+        tv.undoManager?.undo(); h.pump(1.2)
+        expectEqual(tv.string, "mine " + a, "⌘Z takes the tool's change back")
+        expectEqual(disk(vault, "A.md"), "mine " + a, "on disk too")
+        expect(s.placesChangedByOthers.isEmpty, "and there's nothing left to look at")
+        tv.undoManager?.redo(); h.pump(1.2)
+        expectEqual(disk(vault, "A.md"), theirs, "⇧⌘Z puts it back")
+        tv.undoManager?.undo(); h.pump(0.2); tv.undoManager?.undo(); h.pump(1.2)
+        expectEqual(tv.string, a, "the typing before it is undone after it")
+
+        // While another note is showing.
+        type("again ", tv, h)
+        s.switchTab(tb); h.pump(0.5)
+        let away = "again alpha one\nwritten while away\n"
+        tool(away, vault, "A.md", h) { s.tabs[0].text == away }
+        expect(s.placesChangedByOthers.isEmpty, "the note showing wasn't changed")
+        s.switchTab(ta); h.pump(0.5)
+        expectEqual(tv.string, away, "setup: back")
+        expectEqual(s.placesChangedByOthers.count, 1, "back in it, it says so")
+        s.dismissChangesByOthers(); h.pump(0.2)
+        expect(s.placesChangedByOthers.isEmpty, "until dismissed")
+        tv.undoManager?.undo(); h.pump(0.3)
+        expectEqual(tv.string, "again " + a, "a change made while away is undone")
+        tv.undoManager?.undo(); h.pump(0.3)
+        expectEqual(tv.string, a, "and then what was typed")
+        s.switchTab(tb); h.pump(0.5)
+        expectEqual(tv.string, b, "the other note is as it was")
+    }
+    // A conflict settled for the version on disk: the edits are a ⌘Z away.
+    undoScenario { s, vault, _, _ in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        let tv = h.left
+        h.window.makeFirstResponder(tv)
+        tv.insertText("unsaved ", replacementRange: NSRange(location: 0, length: 0))
+        tool("theirs\n", vault, "A.md", h) { s.externalConflict != nil }
+        expect(s.externalConflict != nil, "setup: a conflict")
+        s.resolveConflictReloadingDisk(); h.pump(0.4)
+        expectEqual(tv.string, "theirs\n", "setup: reloaded")
+        tv.undoManager?.undo(); h.pump(0.3)
+        expectEqual(tv.string, "unsaved " + a, "⌘Z brings the edits back")
+    }
+    // Hanji's own change to the file: undoable, but nothing to be told about.
+    undoScenario { s, _, _, _ in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        _ = s.replaceInVault(find: "alpha", with: "ALPHA", caseSensitive: true); h.pump(1)
+        expectEqual(h.left.string, "ALPHA one\n", "setup: replaced")
+        expect(s.placesChangedByOthers.isEmpty, "our own replace isn't another app's")
+        h.left.undoManager?.undo(); h.pump(0.3)
+        expectEqual(h.left.string, a, "and is undone in the note")
     }
 }

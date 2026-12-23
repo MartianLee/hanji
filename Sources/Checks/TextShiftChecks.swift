@@ -38,6 +38,9 @@ func textShiftChecks() {
         let d = LineDiff(from: a.joined(separator: "\n"), to: b.joined(separator: "\n"))
         var built = (0..<d.old.count).map(d.old.string)
         for c in d.changes.reversed() { built.replaceSubrange(c.old, with: c.new.map(d.new.string)) }
+        let edited = NSMutableString(string: a.joined(separator: "\n"))
+        for e in d.edits.reversed() { edited.replaceCharacters(in: e.range, with: e.text) }
+        guard edited.isEqual(to: b.joined(separator: "\n")) else { expectEqual(edited as String, b.joined(separator: "\n"), "edits give the text: \(a)"); break }
         guard built.joined(separator: "\n") == b.joined(separator: "\n") else { expectEqual(built, b, "changes rebuild the text: \(a)"); break }
     }
     expectEqual(TextShift(from: "abc", to: "").new(3), 0, "emptied")

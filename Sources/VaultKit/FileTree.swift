@@ -131,6 +131,7 @@ extension Vault {
         guard caseOnly || !fm.fileExists(atPath: dest.path) else {
             throw VaultError.nameTaken(finalName)
         }
+        OwnWrites.shared.willRemove(url)
         try fm.moveItem(at: url, to: dest)
         return dest
     }
@@ -140,6 +141,7 @@ extension Vault {
     @discardableResult
     public func delete(_ url: URL) throws -> URL? {
         var trashed: NSURL?
+        OwnWrites.shared.willRemove(url)
         try fm.trashItem(at: url, resultingItemURL: &trashed)
         return trashed as URL?
     }
@@ -181,6 +183,7 @@ extension Vault {
         guard !fm.fileExists(atPath: dest.path) else {
             throw VaultError.nameTaken(src.lastPathComponent)
         }
+        OwnWrites.shared.willRemove(src)
         try fm.moveItem(at: src, to: dest)
         return dest
     }

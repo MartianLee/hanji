@@ -129,8 +129,9 @@ public final class SaveCoordinator {
     /// The file of an open note holds `disk`. A clean note takes it; one with
     /// edits — or an autosave in flight, unless it's our own text — is in
     /// conflict. (Again while the banner is up: offer what's on disk now, or
-    /// "Reload" would restore a version that's already gone.)
-    public func diskHolds(_ disk: String, for note: NoteBuffer) {
+    /// "Reload" would restore a version that's already gone.) `byOthers`: it isn't
+    /// something Hanji wrote there itself, for another reason than saving.
+    public func diskHolds(_ disk: String, for note: NoteBuffer, byOthers: Bool = true) {
         if let own = inFlight[note.file.url] {
             guard !own.contains(disk) else { return }
             note.externalConflict = disk
@@ -139,8 +140,10 @@ public final class SaveCoordinator {
             if note.externalConflict != nil || note.isDirty {
                 note.externalConflict = disk
             } else {
+                if byOthers, note.beforeOthers == nil { note.beforeOthers = note.text }
                 note.text = disk
                 note.savedText = disk
+                note.diskRevision += 1
             }
         }
         onChange()
@@ -151,6 +154,7 @@ public final class SaveCoordinator {
         guard let recorded = note.externalConflict else { return }
         let disk = (try? vault.read(note.file)) ?? recorded
         note.text = disk
+        note.diskRevision += 1
         note.savedText = disk
         note.externalConflict = nil
         onChange()
