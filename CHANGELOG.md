@@ -33,6 +33,13 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   with the item's wrapped lines.
 - A note changed by another app while it's open — an AI tool, a sync — stays at
   the lines you were on, caret included. It used to jump to its end.
+- Version history: File ▸ Version History… shows what a note said before, line by
+  line, and puts any version back. File ▸ Changes by Other Apps… does the same for
+  everything an AI tool, a sync or a script changed in the vault, notes it made or
+  deleted included. Versions are kept for 90 days, up to 200 MB, on this Mac in
+  `~/Library/Application Support/hanji/history` — also of notes deleted since.
+- `hanji://` addresses open a note (at a heading or a line), a search or other
+  apps' changes from anywhere. They only show things; they can't change a note.
 - What another app changes in an open note is marked in green, with a bar that
   steps through the places, and ⌘Z takes it back like any edit of your own. ⌘Z
   also brings back edits given up with "Reload from disk".

@@ -113,6 +113,10 @@ public final class AppState: ObservableObject {
     private var workspaceCancellable: AnyCancellable?
     private let autosaveInterval: TimeInterval
     public private(set) var searchIndex: SearchIndex?
+    /// The vault's earlier versions of its notes; nil when none are kept.
+    public var history: NoteHistory? { recorder?.history }
+    private var recorder: HistoryRecorder?
+    private let historyFolder: URL?
     /// Bumps whenever a background reindex completes (search panel refresh hook).
     @Published public private(set) var searchIndexUpdatedAt = Date()
     private let reindexing = LatestWork(queue: DispatchQueue(label: "io.hanji.searchindex", qos: .utility))
@@ -138,8 +142,10 @@ public final class AppState: ObservableObject {
     private static func pinsKey(_ root: URL) -> String { "io.hanji.pinned.\(root.standardizedFileURL.path)" }
     private static func workspaceKey(_ root: URL) -> String { "io.hanji.workspace.\(root.standardizedFileURL.path)" }
 
+    /// `historyFolder`: where earlier versions of notes are kept (nil: they aren't).
     public init(defaults: UserDefaults = .standard, autosaveInterval: TimeInterval = 0.8,
-                fileManager: FileManager = .default) {
+                fileManager: FileManager = .default, historyFolder: URL? = nil) {
+        self.historyFolder = historyFolder
         self.defaults = defaults
         fm = fileManager
         self.autosaveInterval = autosaveInterval
@@ -203,6 +209,8 @@ public final class AppState: ObservableObject {
         watcher?.stop()
         watcher = VaultWatcher(root: root) { [weak self] in self?.reloadAfterDiskChange() }
         searchIndex = try? SearchIndex(vaultRoot: root)
+        recorder = historyFolder.flatMap { try? NoteHistory(vaultRoot: root, in: $0) }.map { HistoryRecorder($0, root: root) }
+        searchIndex?.onNoteChange = recorder?.changed
         scheduleReindex()
         guard restoringWorkspace else { return }
         if !restoreWorkspace() { restorePins() }
@@ -382,7 +390,7 @@ public final class AppState: ObservableObject {
     }
 
     /// `url` relative to the vault root (its file name when outside it).
-    func relativePath(of url: URL) -> String {
+    public func relativePath(of url: URL) -> String {
         guard let root = vaultRoot?.standardizedFileURL.path else { return url.lastPathComponent }
         let path = url.standardizedFileURL.path
         return path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : url.lastPathComponent
@@ -633,6 +641,7 @@ public final class AppState: ObservableObject {
     /// After a rename or move of `old` (a note, or a folder of them), point every
     /// tab's history at the new place.
     private func retargetHistory(from old: URL, to new: URL) {
+        history?.move(from: relativePath(of: old), to: relativePath(of: new))
         let base = old.resolvingSymlinksInPath().path
         func moved(_ entry: NavigationEntry) -> NavigationEntry {
             let path = entry.url.resolvingSymlinksInPath().path
@@ -872,7 +881,9 @@ public final class AppState: ObservableObject {
         guard let vault else { return [] }
         let live = liveBuffer                    // first: its failure is the one reported
         let notes = (live.map { [$0] } ?? []) + openBuffers().filter { $0 !== live }
-        let unsaved = saves.saveAll(notes, in: vault).map(\.file.name)
+        let missed = saves.saveAll(notes, in: vault), unsaved = missed.map(\.file.name)
+        // The next reindex may be at the next launch, too late to tell these are ours.
+        for note in notes where !missed.contains(where: { $0 === note }) { keepVersion(of: relativePath(of: note.file.url), note.text) }
         var seen = Set<String>()
         return unsaved.filter { seen.insert($0).inserted }
     }
@@ -949,8 +960,10 @@ public final class AppState: ObservableObject {
     /// a burst of calls costs the running pass and one more.
     public func scheduleReindex() {
         guard let index = searchIndex, let root = vaultRoot else { return }
+        let recorder = recorder
         reindexing.request { [weak self] in
             guard (try? index.reindexAll(vault: root)) != nil else { return }
+            recorder?.passDone()
             DispatchQueue.main.async {
                 guard let self, self.searchIndex === index else { return }   // another vault is open
                 self.searchIndexUpdatedAt = Date()
@@ -978,6 +991,102 @@ public final class AppState: ObservableObject {
         guard let note = liveBuffer else { return }
         objectWillChange.send()
         note.beforeOthers = nil
+    }
+
+    // MARK: - hanji:// addresses
+
+    /// Read an address and go where it points; nil, with a notice, when it can't.
+    public func follow(address url: URL) -> HanjiLink? {
+        guard let link = HanjiLink(url) else {
+            notice = Notice(title: "Couldn\u{2019}t open the link",
+                            message: "Hanji doesn\u{2019}t know what \u{201C}\(url.absoluteString.prefix(200))\u{201D} means.")
+            return nil
+        }
+        return follow(link) ? link : nil
+    }
+
+    /// Go where an address points: its vault, and its note. Searching and other
+    /// apps' changes are for the window to show. An address can come from
+    /// anywhere — a web page too — so it only opens vaults the user has opened
+    /// before and notes that are there. False, with a notice, when it can't.
+    public func follow(_ link: HanjiLink) -> Bool {
+        func refuse(_ why: String) -> Bool {
+            notice = Notice(title: "Couldn\u{2019}t open the link", message: why)
+            return false
+        }
+        if let wanted = link.vault {
+            let known = (vaultRoot.map { [$0] } ?? []) + recentVaults
+            guard let root = known.first(where: { $0.standardizedFileURL.path == URL(fileURLWithPath: wanted).standardizedFileURL.path })
+                ?? known.first(where: { $0.lastPathComponent.lowercased() == wanted.lowercased() }),
+                fm.fileExists(atPath: root.path) else {
+                return refuse("Hanji hasn\u{2019}t opened a vault called \u{201C}\(wanted)\u{201D} before. Open it once, then try the link again.")
+            }
+            if root.standardizedFileURL != vaultRoot?.standardizedFileURL {
+                openVault(at: root)
+                guard vaultRoot == root else { return false }        // unsaved edits; it said so
+            }
+        }
+        guard let vault, vaultRoot != nil else { return refuse("Open a vault first.") }
+        guard case .open(let note, let place) = link.action else { return true }
+        var paths = files.map { relativePath(of: $0.url) }
+        if LinkTarget.resolve(note, in: paths) == nil {              // made a moment ago
+            files = (try? vault.markdownFiles()) ?? files
+            paths = files.map { relativePath(of: $0.url) }
+        }
+        guard let path = paths.first(where: { $0 == note }) ?? LinkTarget.resolve(note, in: paths) else {
+            return refuse("There\u{2019}s no note \u{201C}\(note)\u{201D} in this vault.")
+        }
+        openNote(relativePath: path)
+        guard let text = liveBuffer?.text else { return true }
+        switch place {
+        case .heading(let title):
+            let key = title.trimmingCharacters(in: .whitespaces).lowercased()
+            if let heading = Outline.headings(in: text).first(where: { $0.title.lowercased() == key }) { pendingCursorOffset = heading.offset }
+        case .line(let line):
+            let lines = LineDiff.Lines(text)
+            pendingCursorOffset = lines.starts[min(line, lines.count) - 1]
+        case nil: break
+        }
+        return true
+    }
+
+    // MARK: - Earlier versions
+
+    /// Keep what's in the file at `path` now, ahead of the reindex that would.
+    private func keepVersion(of path: String, _ text: String) {
+        guard let history, let root = vaultRoot, let before = try? searchIndex?.body(of: path), before != text else { return }
+        let ours = OwnWrites.shared.wrote(text, to: root.appendingPathComponent(path))
+        history.record(path, before: before, after: text, by: ours ? .hanji : .others)
+    }
+
+    /// Put an earlier version of a note back — over the note as it is now, which
+    /// becomes a version too, or where it was when it's been deleted. In an open
+    /// note ⌘Z takes it back. False when nothing was changed; the user is told why.
+    @discardableResult
+    public func restore(_ version: NoteVersion) -> Bool {
+        guard let vault, let root = vaultRoot, let history, let text = try? history.text(of: version) else { return false }
+        func refuse(_ why: String) -> Bool {
+            notice = Notice(title: "Not restored", message: why)
+            return false
+        }
+        settleSaves()
+        let url = root.appendingPathComponent(version.path), file = MarkdownFile(url: url)
+        if let open = openBuffers().first(where: { urlSameFile($0.file.url, url) }),
+           open.externalConflict != nil || open.missingOnDisk || !saves.save(open, in: vault) {
+            return refuse("\u{201C}\(file.name)\u{201D} has edits that aren\u{2019}t saved yet. Resolve or save them first.")
+        }
+        let now = try? vault.read(file)
+        if let now { keepVersion(of: version.path, now) }
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try vault.write(text, to: file)
+        } catch {
+            return refuse("Hanji couldn\u{2019}t write \u{201C}\(file.name)\u{201D}: \(error.localizedDescription)")
+        }
+        history.record(version.path, before: now, after: text, by: .restored)
+        reloadTree()
+        announce("Restored \(url.deletingPathExtension().lastPathComponent)")
+        return true
     }
 
     // MARK: - Pinned tabs
@@ -1216,6 +1325,7 @@ public final class AppState: ObservableObject {
             let restored = links.map { (url: place(of: $0.url, moving: to, to: from), previous: $0.previous, replaced: $0.replaced) }
             // The move first: if it can't happen, the links still name the note.
             OwnWrites.shared.willRemove(to)
+            OwnWrites.shared.willPlace(from)
             do { try fm.moveItem(at: to, to: from) } catch {
                 let why = (error as? CocoaError)?.code == .fileWriteFileExists
                     ? "There\u{2019}s another \u{201C}\(from.lastPathComponent)\u{201D} in its old place. Move or rename that one in Finder first: done in Hanji, it would be the next thing undone."
@@ -1223,6 +1333,7 @@ public final class AppState: ObservableObject {
                 undoFailed(op, "Hanji left \u{201C}\(to.lastPathComponent)\u{201D} and the links to it as they are. \(why)")
                 break
             }
+            history?.move(from: relativePath(of: to), to: relativePath(of: from))
             retarget(followers, to: from)
             restore(restored, after: "the rename")
         case .trashed(let original, let trashed):

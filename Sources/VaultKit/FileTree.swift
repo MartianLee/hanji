@@ -132,6 +132,7 @@ extension Vault {
             throw VaultError.nameTaken(finalName)
         }
         OwnWrites.shared.willRemove(url)
+        OwnWrites.shared.willPlace(dest)
         try fm.moveItem(at: url, to: dest)
         return dest
     }
@@ -153,6 +154,7 @@ extension Vault {
         let dir = url.deletingLastPathComponent()
         let base = isDir ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let dest = availableURL(in: dir, base: base, ext: isDir ? nil : "md")
+        OwnWrites.shared.willPlace(dest)
         try fm.copyItem(at: url, to: dest)
         return dest
     }
@@ -164,6 +166,7 @@ extension Vault {
         let dir = folder ?? root
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = availableURL(in: dir, base: source.deletingPathExtension().lastPathComponent, ext: "md")
+        OwnWrites.shared.willPlace(dest)
         try fm.copyItem(at: source, to: dest)
         return dest
     }
@@ -184,6 +187,7 @@ extension Vault {
             throw VaultError.nameTaken(src.lastPathComponent)
         }
         OwnWrites.shared.willRemove(src)
+        OwnWrites.shared.willPlace(dest)
         try fm.moveItem(at: src, to: dest)
         return dest
     }

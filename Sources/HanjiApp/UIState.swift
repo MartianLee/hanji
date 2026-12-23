@@ -7,6 +7,8 @@ enum SidebarMode { case files, search }
 @MainActor
 final class UIState: ObservableObject {
     @Published var palette: PaletteMode?
+    /// The history window, over the main one.
+    @Published var history: HistoryScope?
     /// Expanded sidebar folders (lives here so menu commands can collapse/expand all).
     @Published var expandedFolders: Set<URL> = []
     /// Ask the sidebar to start an inline rename for a just-created item (set by

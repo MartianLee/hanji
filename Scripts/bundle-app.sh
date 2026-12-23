@@ -46,6 +46,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 MartianLee. MIT License.</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>io.hanji.app</string>
+    <key>CFBundleURLSchemes</key><array><string>hanji</string></array>
+  </dict></array>
 </dict>
 </plist>
 PLIST

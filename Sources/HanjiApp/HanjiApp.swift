@@ -7,6 +7,7 @@ import PeriodicNotesPlugin
 import TemplaterPlugin
 import CoreRenderers
 import VaultKit
+import MKSearchKit
 import BacklinksPlugin
 import OutlinePlugin
 import CalendarPlugin
@@ -19,6 +20,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// content (`MainWindowOpener`), since the delegate has no environment.
     var openMainWindow: (() -> Void)?
     static let mainWindowID = "main"
+    /// Goes where a `hanji://` address points; set once the vault is open.
+    var follow: ((URL) -> Void)? { didSet { openWaiting() } }
+    private var waiting: [URL] = []
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        waiting += urls
+        openWaiting()
+    }
+
+    private func openWaiting() {
+        guard let follow else { return }                 // launched by the address
+        let urls = waiting
+        waiting = []
+        guard !urls.isEmpty else { return }
+        showMainWindow()
+        NSApp.activate(ignoringOtherApps: true)
+        urls.forEach(follow)
+    }
 
     /// The Dock icon clicked with the window closed brings a window back. SwiftUI
     /// does that on its own only for an app it takes to be built with a current
@@ -73,7 +92,13 @@ struct HanjiApp: App {
     }
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var appState = AppState()
+    @StateObject private var appState = AppState(historyFolder: Self.historyFolder)
+    /// Test vaults leave no versions among the user's.
+    private static var historyFolder: URL? {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["HANJI_OPEN_VAULT"] == nil ? NoteHistory.defaultFolder
+            : environment["HANJI_HISTORY"].map { URL(fileURLWithPath: $0) }
+    }
     @StateObject private var pluginManager = PluginManager()
     @StateObject private var uiState = UIState()
     @State private var activated = false
@@ -135,6 +160,14 @@ struct HanjiApp: App {
                         uiState?.palette = .moveTo
                     })
 
+                    h.commands.register(Command(id: "history.note", title: "Version history\u{2026}",
+                                                isAvailable: { [weak appState] in appState?.selectedFile != nil }) { [weak uiState, weak appState] in
+                        if let appState, let file = appState.selectedFile { uiState?.history = .note(appState.relativePath(of: file.url)) }
+                    })
+                    h.commands.register(Command(id: "history.others", title: "Changes by other apps\u{2026}") { [weak uiState] in
+                        uiState?.history = .others
+                    })
+
                     // Test/E2E hook: open the sidebar in search mode (screenshot runs).
                     if ProcessInfo.processInfo.environment["HANJI_SIDEBAR"] == "search" {
                         uiState.sidebarMode = .search
@@ -146,6 +179,16 @@ struct HanjiApp: App {
                     } else if let recent = appState.recentVaults.first,
                               FileManager.default.fileExists(atPath: recent.path) {
                         appState.openVault(at: recent)   // reopen last vault, with the tabs it had open
+                    }
+                    appDelegate.follow = { [weak appState, weak uiState] url in
+                        guard let appState, let uiState, let link = appState.follow(address: url) else { return }
+                        uiState.palette = nil
+                        uiState.history = nil
+                        switch link.action {
+                        case .open: break
+                        case .search(let query): uiState.search(query)
+                        case .changes: uiState.history = .others
+                        }
                     }
                 }
         }
@@ -169,6 +212,12 @@ struct HanjiApp: App {
                 Button("Save") { appState.save() }
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(!appState.isDirty)
+                Button("Version History\u{2026}") {
+                    if let file = appState.selectedFile { uiState.history = .note(appState.relativePath(of: file.url)) }
+                }
+                .disabled(appState.selectedFile == nil)
+                Button("Changes by Other Apps\u{2026}") { uiState.history = .others }
+                    .disabled(appState.vaultRoot == nil)
                 Button("Close Tab") {
                     if let id = appState.activeTabID { appState.closeTab(id) } else { appState.closeEmptyTab() }
                 }

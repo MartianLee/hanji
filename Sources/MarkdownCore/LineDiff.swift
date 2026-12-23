@@ -22,6 +22,7 @@ public struct LineDiff {
             let r = range(i)
             return text.substring(with: NSRange(location: r.lowerBound, length: r.count))
         }
+        public var all: [String] { (0..<count).map(string) }
         /// The line `offset` is in.
         public func line(at offset: Int) -> Int {
             var low = 0, high = count - 1
@@ -86,6 +87,33 @@ public struct LineDiff {
             let start = new.starts[change.new.lowerBound]
             return start..<(change.new.isEmpty ? start : new.range(change.new.upperBound - 1).upperBound)
         }
+    }
+
+    /// A line of a comparison.
+    public enum Row: Equatable {
+        case same(String), removed(String), added(String)
+        /// Lines that are the same, left out.
+        case skipped(Int)
+    }
+
+    /// The changes, each with `context` lines around it.
+    public func rows(context: Int) -> [Row] {
+        var out: [Row] = [], from = 0
+        func same(_ lines: Range<Int>, before: Int, after: Int) {
+            guard lines.count > before + after + 1 else { out += lines.map { .same(old.string($0)) }; return }
+            out += lines.prefix(before).map { .same(old.string($0)) }
+            out.append(.skipped(lines.count - before - after))
+            out += lines.suffix(after).map { .same(old.string($0)) }
+        }
+        let changes = changes
+        for (i, change) in changes.enumerated() {
+            same(from..<change.old.lowerBound, before: i == 0 ? 0 : context, after: context)
+            out += change.old.map { .removed(old.string($0)) }
+            out += change.new.map { .added(new.string($0)) }
+            from = change.old.upperBound
+        }
+        same(from..<old.count, before: changes.isEmpty ? 0 : context, after: 0)
+        return out
     }
 
     public init(from oldText: String, to newText: String) {

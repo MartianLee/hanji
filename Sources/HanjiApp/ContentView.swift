@@ -28,6 +28,7 @@ struct ContentView: View {
             }
         }
         .overlay { paletteOverlay }
+        .sheet(item: $uiState.history) { HistoryView(scope: $0) }
         // On the window's content, not the file sidebar, which can be hidden (⌘B).
         .alert("Couldn\u{2019}t complete", isPresented: Binding(get: { fileErrorMessage != nil },
                                                                 set: { if !$0 { fileErrorMessage = nil } })) {
@@ -345,12 +346,20 @@ struct ContentView: View {
                 }
                 Divider()
             }
+            if !node.isDirectory { Button("Version History\u{2026}") { uiState.history = .note(appState.relativePath(of: node.url)) } }
             Button("Rename") { startRename(node) }
             Button("Duplicate") { _ = appState.duplicate(node.url) }
             Button("Move to\u{2026}") { treeSelection = [node.url]; uiState.palette = .moveTo }
             Button("Delete\u{2026}") { deleteTargets = [node] }
             Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+            if !node.isDirectory {
+                Button("Copy Hanji Link") {
+                    let link = HanjiLink(.open(note: appState.relativePath(of: node.url), place: nil), vault: appState.vaultRoot?.lastPathComponent)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(link.url.absoluteString, forType: .string)
+                }
+            }
         }
     }
 
@@ -521,6 +530,8 @@ struct ContentView: View {
                         Image(systemName: "pencil.and.outline").foregroundStyle(.green)
                         Text("Another app changed this note in \(places == 1 ? "1 place" : "\(places) places").").lineLimit(1)
                         Spacer()
+                        Button("Compare") { uiState.history = .note(appState.relativePath(of: tab.file.url)) }
+                            .help("See what it was before")
                         Button("Next") { appState.showNextChangeByOthers() }.help("Go to the next change")
                         Button { appState.dismissChangesByOthers() } label: { Image(systemName: "xmark") }
                             .buttonStyle(.plain).help("Done looking").accessibilityLabel("Dismiss")

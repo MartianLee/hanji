@@ -77,6 +77,7 @@ public struct Vault {
     public func restoreFromTrash(_ trashed: URL, to original: URL) throws {
         let displaced = fm.fileExists(atPath: original.path) ? try delete(original) : nil
         if let text = try? String(contentsOf: trashed, encoding: .utf8) { OwnWrites.shared.willWrite(text, to: original) }
+        OwnWrites.shared.willPlace(original)
         do { try fm.moveItem(at: trashed, to: original) } catch {
             if let displaced { try putBack(displaced, to: original, after: error) }
             throw error

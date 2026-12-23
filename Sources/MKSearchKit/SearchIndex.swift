@@ -3,6 +3,14 @@ import CryptoKit
 import GRDB
 import MarkdownCore
 
+/// A note found changed: its text as last indexed (nil: it wasn't there) and as
+/// it is on disk now (nil: it's gone).
+public struct NoteChange {
+    public let path: String
+    public let before: String?
+    public let after: String?
+}
+
 /// Persistent per-vault full-text index (SQLite + FTS5 trigram via GRDB).
 /// Lives in Application Support — outside the vault, so index writes never
 /// pollute the vault or wake the vault's FSEvents watcher.
@@ -12,6 +20,10 @@ public final class SearchIndex {
     /// reindex queue) and a direct call must not interleave their mtime-skip
     /// reads/writes, or a just-saved note can be left unindexed.
     private let reindexLock = NSLock()
+    /// Called for each note `reindexAll` finds changed — not for those of a vault
+    /// it hasn't seen. On the caller's queue. (Text is indexed precomposed, so
+    /// `before` is too.)
+    public var onNoteChange: ((NoteChange) -> Void)?
 
     public init(vaultRoot: URL) throws {
         let url = Self.indexFileURL(forVault: vaultRoot)
@@ -129,7 +141,10 @@ public final class SearchIndex {
                 let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate?.timeIntervalSince1970 ?? 0
                 if let stored = storedMtimes[path], abs(stored - mtime) < 0.001 { continue }
-                try upsert(path: path, url: url, mtime: mtime)
+                let tell = storedMtimes.isEmpty ? nil : onNoteChange
+                let before = tell == nil ? nil : try body(of: path)
+                let after = try upsert(path: path, url: url, mtime: mtime)
+                if let tell, let after { tell(NoteChange(path: path, before: before, after: after)) }
                 changed += 1
             }
         }
@@ -138,7 +153,9 @@ public final class SearchIndex {
             try String.fetchAll(db, sql: "SELECT path FROM note")
         }
         let gone = indexed.filter { !seen.contains($0) }
+        let lost = onNoteChange == nil ? [] : try gone.map { NoteChange(path: $0, before: try body(of: $0), after: nil) }
         if !gone.isEmpty { try remove(paths: gone) }
+        lost.forEach { onNoteChange?($0) }
         return changed
     }
 
@@ -168,17 +185,28 @@ public final class SearchIndex {
         }
     }
 
+    /// A note's text as indexed: precomposed, and as of the last pass.
+    public func body(of path: String) throws -> String? {
+        try dbQueue.read { db in
+            try String.fetchOne(db, sql: "SELECT body FROM note_fts WHERE rowid = (SELECT ftsRowid FROM note WHERE path = ?)",
+                                arguments: [path])
+        }
+    }
+
     public func indexedCount() throws -> Int {
         try dbQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM note") ?? 0
         }
     }
 
-    private func upsert(path: String, url: URL, mtime: Double) throws {
+    /// Returns the note's text; nil when it can't be read.
+    @discardableResult
+    private func upsert(path: String, url: URL, mtime: Double) throws -> String? {
         // Everything searchable is stored precomposed (NFC): Finder and many sync
         // tools write decomposed (NFD) Korean, which wouldn't match what's typed.
         // `path` stays as it is on disk — it's how the file is found again.
-        let body = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").precomposedStringWithCanonicalMapping
+        let text = try? String(contentsOf: url, encoding: .utf8)
+        let body = (text ?? "").precomposedStringWithCanonicalMapping
         let title = url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
         try dbQueue.write { db in
             try Self.deleteText(of: path, in: db)
@@ -202,6 +230,7 @@ public final class SearchIndex {
                                arguments: [path, key, value])
             }
         }
+        return text
     }
 
     /// Delete a note's `note_fts` row, before its `note` row changes. By rowid:
