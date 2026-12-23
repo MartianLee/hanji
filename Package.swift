@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "hanji", targets: ["HanjiApp"]),
+        .executable(name: "hanji-cli", targets: ["HanjiCLI"]),
         // The extension SDK + pure libraries, exported so plugin/tooling authors
         // can build against them. (First-party plugins are compile-time — see
         // CONTRIBUTING.md — but exposing these makes the SDK a real dependency.)
@@ -36,6 +37,8 @@ let package = Package(
             "VaultKit", "MarkdownCore", "TemplateKit", "PeriodicNotesPlugin", "TemplaterPlugin",
             "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin"
         ]),
-        .executableTarget(name: "Checks", dependencies: ["MarkdownCore", "VaultKit", "AppCore", "ExtensionSDK", "WordCountPlugin", "EditorEngine", "TemplateKit", "PeriodicNotesPlugin", "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin", "CoreRenderers", "TemplaterPlugin"]),
+        .target(name: "AgentTools", dependencies: ["MarkdownCore", "VaultKit", "MKSearchKit"]),
+        .executableTarget(name: "HanjiCLI", dependencies: ["AgentTools"]),
+        .executableTarget(name: "Checks", dependencies: ["AgentTools", "MarkdownCore", "VaultKit", "AppCore", "ExtensionSDK", "WordCountPlugin", "EditorEngine", "TemplateKit", "PeriodicNotesPlugin", "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin", "CoreRenderers", "TemplaterPlugin"]),
     ]
 )

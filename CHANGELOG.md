@@ -38,6 +38,10 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   everything an AI tool, a sync or a script changed in the vault, notes it made or
   deleted included. Versions are kept for 90 days, up to 200 MB, on this Mac in
   `~/Library/Application Support/hanji/history` — also of notes deleted since.
+- AI tools can use the vault: `hanji-cli mcp`, inside the app, is an MCP server that
+  searches, reads and lists notes, finds backlinks and tags, and shows a note in
+  Hanji. Settings ▸ AI Tools has the commands that connect it. The same
+  `hanji-cli` does all of it from a terminal. None of it can change a note.
 - `hanji://` addresses open a note (at a heading or a line), a search or other
   apps' changes from anywhere. They only show things; they can't change a note.
 - What another app changes in an open note is marked in green, with a bar that

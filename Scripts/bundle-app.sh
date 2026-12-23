@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN_NAME="hanji"   # SwiftPM product name (also the CLI: `swift run hanji`)
+BIN_NAME="hanji"   # SwiftPM product name (`swift run hanji`)
 APP_NAME="Hanji"   # what Finder, the Dock, and the menu bar show
 CONFIG="release"
 
@@ -19,13 +19,16 @@ VERSION="${VERSION:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | 
 VERSION="${VERSION:-0.1.0}"
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 
+CLI_NAME="hanji-cli"   # command line and MCP server, inside the app
 swift build -c "$CONFIG" --product "$BIN_NAME"
+swift build -c "$CONFIG" --product "$CLI_NAME"
 BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)"
 
 APP="${APP_NAME}.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$BIN_PATH/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
+cp "$BIN_PATH/$CLI_NAME" "$APP/Contents/Helpers/$CLI_NAME"
 cp Scripts/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 
@@ -55,10 +58,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+CLI="$APP/Contents/Helpers/$CLI_NAME"   # signed first: the app's signature covers it
 if [ -n "${SIGN_ID:-}" ]; then
   # Hardened runtime + secure timestamp: what notarization requires.
+  codesign --force --options runtime --timestamp --identifier io.hanji.cli --sign "$SIGN_ID" "$CLI"
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
 else
+  codesign --force --identifier io.hanji.cli --sign - "$CLI"
   codesign --force --sign - "$APP"
 fi
 codesign --verify --strict "$APP"

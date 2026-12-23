@@ -14,6 +14,8 @@ struct SettingsView: View {
                 .tabItem { Label("Appearance", systemImage: "paintbrush") }
             vaultTab
                 .tabItem { Label("Vault", systemImage: "folder") }
+            toolsTab
+                .tabItem { Label("AI Tools", systemImage: "terminal") }
             pluginsTab
                 .tabItem { Label("Plugins", systemImage: "puzzlepiece.extension") }
             // Each enabled plugin's own settings; a pane leaves with its plugin.
@@ -173,6 +175,42 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(20)
+    }
+
+    /// How an AI tool, a script or a terminal gets at the vault.
+    private var toolsTab: some View {
+        let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/hanji-cli").path
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("AI tools").font(.headline)
+            Text("An AI tool that speaks MCP can search your notes, read them, follow the links to them and show them here. It can\u{2019}t change a note this way; what it writes to the files itself is kept under File \u{25B8} Changes by Other Apps.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            command("Claude Code", "claude mcp add --scope user hanji -- \"\(cli)\" mcp")
+            command("Codex", "codex mcp add hanji -- \"\(cli)\" mcp")
+            command("Others, in their MCP settings", "{\"mcpServers\":{\"hanji\":{\"command\":\"\(cli)\",\"args\":[\"mcp\"]}}}")
+            Divider()
+            Text("Command line").font(.headline)
+            command("Search, read, backlinks and more", "\"\(cli)\" --help")
+            Text("They use the vault you opened last.").font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(20)
+    }
+
+    private func command(_ title: String, _ text: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(text).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(text)
+            }
+            Spacer()
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .accessibilityLabel("Copy the command for \(title)")
+        }
     }
 
     private var vaultTab: some View {

@@ -25,11 +25,13 @@ public final class SearchIndex {
     /// `before` is too.)
     public var onNoteChange: ((NoteChange) -> Void)?
 
-    public init(vaultRoot: URL) throws {
-        let url = Self.indexFileURL(forVault: vaultRoot)
+    public convenience init(vaultRoot: URL) throws { try self.init(file: Self.indexFileURL(forVault: vaultRoot)) }
+
+    public init(file url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         var configuration = Configuration()
+        configuration.busyMode = .timeout(5)          // two command-line tools at once
         configuration.prepareDatabase { $0.add(function: Self.pathContains) }
         dbQueue = try DatabaseQueue(path: url.path, configuration: configuration)
         var migrator = DatabaseMigrator()
@@ -419,6 +421,13 @@ public final class SearchIndex {
         if t.hasSuffix(".md") { t = String(t.dropLast(3)) }
         if t.hasPrefix("./") { t = String(t.dropFirst(2)) }
         return t
+    }
+
+    /// Every tag, with the number of notes that have it.
+    public func tags() throws -> [(tag: String, notes: Int)] {
+        try dbQueue.read { db in
+            try Row.fetchAll(db, sql: "SELECT tag, COUNT(DISTINCT path) AS notes FROM tag GROUP BY tag ORDER BY notes DESC, tag").map { ($0["tag"], $0["notes"]) }
+        }
     }
 
     // MARK: - Dataview

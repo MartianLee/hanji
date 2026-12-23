@@ -143,6 +143,30 @@ To reproduce the tables:
   updates), ③ commands + sidebar + settings tabs, ④ services one plugin offers
   another, and workspace note actions.
 
+**AI tools and other apps**
+- Notes are plain files, so any AI tool can edit them. What it changes in an open
+  note is marked in green while you stay where you were reading; ⌘Z takes it back.
+- **Version history** (File ▸ Version History…) compares a note with what it said
+  before, line by line, and restores any version. File ▸ **Changes by Other Apps…**
+  lists what was changed, made or deleted from outside, across the vault. Versions
+  are kept on this Mac only, outside the vault, for 90 days and up to 200 MB, in
+  `~/Library/Application Support/hanji/history`; delete that folder to clear them.
+- **MCP server**, read-only: search (with all the search operators), read a note or
+  one section of it, backlinks, tags, and show a note in Hanji. Settings ▸ AI Tools
+  has these to copy:
+
+  ```sh
+  claude mcp add --scope user hanji -- /Applications/Hanji.app/Contents/Helpers/hanji-cli mcp
+  codex mcp add hanji -- /Applications/Hanji.app/Contents/Helpers/hanji-cli mcp
+  ```
+- **Command line**: the same `hanji-cli` has `search`, `read`, `backlinks`, `list`,
+  `tags` and `open` (`--help` for more). It uses the vault last opened in Hanji, or
+  `--vault PATH`.
+- **Addresses**: `hanji://open?path=Folder/Note.md` (or `note=Name`, with
+  `&heading=…` or `&line=…`), `hanji://search?query=tag:work report` and
+  `hanji://changes`; `&vault=Name` picks a vault opened before. A note's context
+  menu has Copy Hanji Link. They show things and never change a note.
+
 **Vault compatibility** — opens existing markdown vaults; Journal reads and
 writes the vault's `periodic-notes` config (folder, date format, template);
 Templates renders the common `<% tp.* %>` template syntax (core date/file
@@ -187,6 +211,7 @@ HanjiApp (exe) → { AppCore, EditorEngine, CoreRenderers, first-party plugins }
 AppCore        → { VaultKit, ExtensionSDK, MarkdownCore, MKSearchKit }
 EditorEngine   → { MarkdownCore, ExtensionSDK }
 MKSearchKit    → GRDB           (the only module that imports GRDB)
+HanjiCLI (exe) → AgentTools → { VaultKit, MKSearchKit, MarkdownCore }
 Plugins        → ExtensionSDK   (+ pure libs like TemplateKit) — never AppCore/the app
 ```
 

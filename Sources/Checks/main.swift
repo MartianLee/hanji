@@ -202,6 +202,8 @@ runChecks([
     ("PluginNames", pluginNameChecks),
     ("SearchIndex", searchIndexChecks),
     ("SearchReindex", searchReindexChecks),
+    ("CommandLineTool", commandLineToolChecks),
+    ("MCPServer", mcpServerChecks),
     ("HanjiLink", hanjiLinkChecks),
     ("FollowLink", followLinkChecks),
     ("NoteHistory", noteHistoryChecks),
