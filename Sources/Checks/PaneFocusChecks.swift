@@ -16,7 +16,7 @@ private struct SplitEditors: View {
                 let isActive = pane.id == appState.activePaneID
                 if let tab = pane.tabs.first(where: { $0.id == pane.activeTabID }) {
                     MarkdownEditorView(
-                        text: isActive ? $appState.activeText : .constant(tab.text),
+                        text: isActive ? $appState.activeText : .constant(tab.text), note: tab.buffer,
                         cursorOffset: $appState.pendingCursorOffset,
                         onFocus: { appState.focusPane(pane.id) },
                         isLive: isActive,
@@ -348,4 +348,186 @@ func renameKeepsPlaceChecks() {
     s.switchTab(bTab)
     h.pump(0.5)
     expectEqual(h.topLine(h.right), rightTop, "its tab, left and come back to, is where it was")
+}
+
+private let undoNotes = ("alpha one\n", "bravo two, a different note\n")
+
+/// A vault of two notes, A and B, each in a tab, A showing.
+private func undoScenario(_ body: (AppState, URL, UUID, UUID) -> Void) {
+    let fm = FileManager.default
+    let (a, b) = undoNotes
+    let vault = fm.temporaryDirectory.appendingPathComponent("mk-undo-\(UUID().uuidString)")
+    try? fm.createDirectory(at: vault, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: SearchIndex.indexFileURL(forVault: vault)); try? fm.removeItem(at: vault) }
+    try? a.write(to: vault.appendingPathComponent("A.md"), atomically: true, encoding: .utf8)
+    try? b.write(to: vault.appendingPathComponent("B.md"), atomically: true, encoding: .utf8)
+    let suite = "mk-undo-\(UUID().uuidString)"
+    let s = AppState(defaults: UserDefaults(suiteName: suite)!)
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    s.openVault(at: vault)
+    s.openNote(relativePath: "A.md", newTab: true)
+    s.openNote(relativePath: "B.md", newTab: true)
+    let (ta, tb) = (s.tabs[0].id, s.tabs[1].id)
+    s.switchTab(ta)
+    body(s, vault, ta, tb)
+}
+
+/// ⌘Z only ever changes the note it's pressed in. One text view shows every
+/// note of a pane in turn, and the typing history it kept followed it: undo
+/// after a tab switch took the letters typed in one note out of another, and
+/// autosave wrote that to disk.
+func undoPerNoteChecks() {
+    let (a, b) = undoNotes
+    func disk(_ vault: URL, _ name: String) -> String {
+        (try? String(contentsOf: vault.appendingPathComponent(name), encoding: .utf8)) ?? "unreadable"
+    }
+    /// ⌘Z / ⇧⌘Z as the Edit menu sends them: up the responder chain.
+    func send(_ action: String, _ h: SplitHarness) {
+        _ = h.window.firstResponder?.tryToPerform(Selector((action)), with: nil)
+        h.pump()
+    }
+    func type(_ s: String, _ tv: NSTextView, _ h: SplitHarness) {
+        h.window.makeFirstResponder(tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        for c in s { h.type(String(c)) }
+    }
+
+    undoScenario { s, vault, ta, tb in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        type("xyz", h.left, h)
+        expectEqual(h.left.string, "xyz" + a, "setup: typed in A")
+        s.switchTab(tb); h.pump(0.5)
+        expectEqual(h.left.undoManager?.canUndo, false, "nothing to undo in a note that wasn't edited")
+        send("undo:", h)
+        expectEqual(h.left.string, b, "undo in B leaves B alone")
+        type("Q", h.left, h)
+        s.switchTab(ta); h.pump(0.5)
+        send("undo:", h)
+        expectEqual(h.left.string, a, "back in A, undo takes A's typing back")
+        expectEqual(s.activeText, a, "and the note follows")
+        send("redo:", h)
+        expectEqual(h.left.string, "xyz" + a, "redo puts it in again")
+        s.switchTab(tb); h.pump(0.5)
+        send("undo:", h)
+        expectEqual(h.left.string, b, "B kept its own undo too")
+        s.flushPendingSave(); h.pump(1.2)
+        expectEqual(disk(vault, "A.md"), "xyz" + a, "A as it was left, on disk")
+        expectEqual(disk(vault, "B.md"), b, "B as it was, on disk")
+    }
+
+    // Changed from outside, the note no longer has the text its history is about.
+    undoScenario { s, _, ta, tb in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        type("xyz", h.left, h)
+        s.switchTab(tb); h.pump(0.5)
+        s.tabs[0].text = "new\n"               // a link rewrite, a reload from disk
+        s.switchTab(ta); h.pump(0.5)
+        send("undo:", h)
+        expectEqual(h.left.string, "new\n", "undo doesn't apply old edits to a note changed while away")
+        type("k", h.left, h)
+        s.activeText = "shown note, replaced\n"; h.pump(0.5)
+        send("undo:", h)
+        expectEqual(h.left.string, "shown note, replaced\n", "nor to one changed while it's showing")
+    }
+
+    // Leaving in the middle of a syllable.
+    undoScenario { s, _, ta, tb in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        type("xyz", h.left, h)
+        h.left.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        h.left.didChangeText()                 // an input method reports each step
+        h.pump()
+        expectEqual(s.activeText, "xyz한" + a, "setup: composing")
+        s.switchTab(tb); h.pump(0.5)
+        expectEqual(h.left.string, b, "B shows as it is")
+        expectEqual(s.activeText, b, "and nothing was written to it")
+        s.switchTab(ta); h.pump(0.5)
+        expectEqual(h.left.string, "xyz한" + a, "the syllable stayed in A")
+        for _ in 0..<4 where h.left.undoManager?.canUndo == true { send("undo:", h) }
+        expectEqual(h.left.string, a, "undo takes A back to where it started")
+    }
+
+    // Same letters, other code units: the undo reaches the note, not just the view.
+    undoScenario { s, _, _, _ in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        h.window.makeFirstResponder(h.left)
+        h.left.insertText("한", replacementRange: NSRange(location: 0, length: 0)); h.pump(0.1)
+        h.left.breakUndoCoalescing()
+        h.left.insertText("한".decomposedStringWithCanonicalMapping, replacementRange: NSRange(location: 0, length: 1)); h.pump(0.1)
+        send("undo:", h)
+        expectEqual(Array(h.left.string.utf16), Array(("한" + a).utf16), "setup: undone in the view")
+        expectEqual(Array(s.activeText.utf16), Array(h.left.string.utf16), "the note holds what the view shows")
+    }
+
+    // Two panes: each undoes what was typed in it.
+    undoScenario { s, _, ta, tb in
+        s.moveTabToSide(tb, .right)
+        guard let h = SplitHarness(s) else { return }
+        defer { h.window.close() }
+        h.click(h.left, atLineOf: 0)
+        type("xyz", h.left, h)
+        h.click(h.right, atLineOf: 0)
+        send("undo:", h)
+        expectEqual(h.left.string, "xyz" + a, "undo in the right pane leaves the left one alone")
+        expectEqual(h.right.string, b, "and the right one, not edited, as it was")
+    }
+}
+
+/// Any order of typing, deleting, composing, undoing and switching: an edit
+/// shows up only in its own note, and undoing it all ends at the start.
+func undoRandomChecks() {
+    let (a, b) = undoNotes
+    undoScenario { s, _, ta, tb in
+        guard let h = SplitHarness(s, panes: 1) else { return }
+        defer { h.window.close() }
+        let tv = h.left
+        h.window.makeFirstResponder(tv)
+        var seed: UInt64 = 7
+        func pick(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % n }
+        var kept = [a, b], on = 0, log: [String] = []
+        for _ in 0..<250 {
+            let length = (tv.string as NSString).length
+            let at = NSRange(location: pick(length + 1), length: 0)
+            let step = pick(8)
+            log.append("\(on):\(step)@\(at.location)")
+            switch step {
+            case 0, 1: tv.setSelectedRange(at); tv.insertText(["q", "새 줄\n", "**b**"][pick(3)], replacementRange: at)
+            case 2: tv.setSelectedRange(at); tv.deleteBackward(nil)
+            case 3:
+                tv.setSelectedRange(at)
+                for jamo in ["ㅎ", "하", "한"] {
+                    tv.setMarkedText(jamo, selectedRange: NSRange(location: 1, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                    tv.didChangeText()
+                }
+                if pick(2) == 0 { tv.insertText("한", replacementRange: tv.markedRange()) }   // else left composing
+            case 4: if !tv.hasMarkedText(), tv.undoManager?.canUndo == true { tv.undoManager?.undo() }
+            case 5: if !tv.hasMarkedText(), tv.undoManager?.canRedo == true { tv.undoManager?.redo() }
+            default:
+                h.pump(0.02)
+                kept[on] = tv.string
+                on = 1 - on
+                s.switchTab(on == 0 ? ta : tb)
+                h.pump(0.05)
+                guard tv.string == kept[on] else {
+                    expectEqual(tv.string, kept[on], "a note comes back as it was left: \(log.suffix(8))"); return
+                }
+            }
+            h.pump(0.02)
+            guard s.activeText == tv.string else {
+                expectEqual(s.activeText, tv.string, "the note follows the view: \(log.suffix(8))"); return
+            }
+        }
+        for (i, start) in [a, b].enumerated() {
+            s.switchTab(i == 0 ? ta : tb); h.pump(0.1)
+            var guardrail = 400
+            while tv.undoManager?.canUndo == true, guardrail > 0 { tv.undoManager?.undo(); h.pump(0.01); guardrail -= 1 }
+            expectEqual(tv.string, start, "undoing everything ends where note \(i) started")
+        }
+    }
 }

@@ -31,6 +31,9 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   pressed again it goes to the start of the line, as in Obsidian (⇧⌘← selects the same way).
 - Numbered items' text lines up whatever the number — 1., 4. and 10. alike — and
   with the item's wrapped lines.
+- ⌘Z only changes the note it's pressed in, and each note keeps its own undo
+  while its tab stays open. After switching tabs it used to take the letters
+  typed in one note out of another, which was then saved, or crash.
 - Clicking a web or mail link (`[text](https://…)`, `mailto:`) opens it. It
   looked like a link but only placed the caret.
 - A title that can't be used (another note has the name) says why, instead of

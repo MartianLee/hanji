@@ -449,6 +449,9 @@ final class PassthroughHostingView: NSHostingView<AnyView> {
 public struct MarkdownEditorView: NSViewRepresentable {
 
     @Binding public var text: String
+    /// What `text` belongs to: the same object for as long as it's the same note.
+    /// One editor shows note after note, and undo is kept apart by this.
+    public var note: AnyObject?
     public var renderers: RendererRegistry?
     public var vaultRoot: URL?
     @Binding public var cursorOffset: Int?
@@ -508,7 +511,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
     /// previews; nil when there's no such note.
     public var notePreview: ((String) -> NotePreview?)?
 
-    public init(text: Binding<String>, renderers: RendererRegistry? = nil, vaultRoot: URL? = nil,
+    public init(text: Binding<String>, note: AnyObject? = nil, renderers: RendererRegistry? = nil, vaultRoot: URL? = nil,
                 cursorOffset: Binding<Int?> = .constant(nil), fontSize: CGFloat = 15,
                 lineHeight: CGFloat = 1.3, maxLineWidth: CGFloat? = nil,
                 textFont: String = "", codeFont: String = "",
@@ -537,6 +540,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
         self.isLive = isLive
         self.isReading = isReading
         self._text = text
+        self.note = note
         self.renderers = renderers
         self.vaultRoot = vaultRoot
         self._cursorOffset = cursorOffset
@@ -635,6 +639,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let textView = nsView.documentView as? NSTextView else { return }
+        context.coordinator.switchUndo(to: self)
         context.coordinator.sync(with: self)
         if LivePreviewStyler.baseFontSize != fontSize || LivePreviewStyler.lineHeightMultiple != lineHeight
             || LivePreviewStyler.textFont != textFont || LivePreviewStyler.codeFont != codeFont {
@@ -738,11 +743,57 @@ public struct MarkdownEditorView: NSViewRepresentable {
         @objc private func undoRedoDidChange(_ notification: Notification) {
             guard let textView, parent.isLive,
                   let manager = notification.object as? UndoManager, manager === textView.undoManager,
-                  textView.string != parent.text else { return }
+                  !(textView.string as NSString).isEqual(to: parent.text) else { return }
             parent.text = textView.string
             // Restyle one runloop hop later, as for selection changes: AppKit is
             // still settling the caret after the undo.
             DispatchQueue.main.async { [weak self] in self?.refresh() }
+        }
+
+        /// Each note's undo, for as long as the note is open. The text view's own
+        /// would be the window's: shared by every note this editor shows and by
+        /// the other pane, so ⌘Z took the letters typed in one note out of another.
+        private let undoByNote = NSMapTable<AnyObject, NoteUndo>(keyOptions: [.weakMemory, .objectPointerPersonality],
+                                                                 valueOptions: .strongMemory)
+        private final class NoteUndo {
+            let manager = UndoManager()
+            /// The note as it was when the editor went on to another one.
+            var textWhenLeft: String?
+        }
+        private lazy var undo = undo(for: parent.note)
+
+        private func undo(for note: AnyObject?) -> NoteUndo {
+            let key = note ?? self
+            if let kept = undoByNote.object(forKey: key) { return kept }
+            let new = NoteUndo()
+            undoByNote.setObject(new, forKey: key)
+            return new
+        }
+
+        public func undoManager(for view: NSTextView) -> UndoManager? { undo.manager }
+
+        /// Before the editor takes `view`'s note and text. An undo step is a range
+        /// and the text to put there, so it only fits the text it was made in: a
+        /// note that changed any other way (a reload from disk, a rewritten link,
+        /// typing in the other pane) starts over with nothing to undo.
+        func switchUndo(to view: MarkdownEditorView) {
+            guard let textView else { return }
+            let shown = textView.string as NSString
+            let next = undo(for: view.note)
+            guard next !== undo else {
+                if !shown.isEqual(to: view.text) {
+                    textView.breakUndoCoalescing()
+                    undo.manager.removeAllActions()
+                }
+                return
+            }
+            textView.breakUndoCoalescing()
+            undo.textWhenLeft = textView.string
+            if next.textWhenLeft.map({ !($0 as NSString).isEqual(to: view.text) }) ?? true {
+                next.manager.removeAllActions()
+            }
+            next.textWhenLeft = nil
+            undo = next
         }
 
         deinit {

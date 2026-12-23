@@ -189,6 +189,8 @@ runChecks([
     ("FontSetting", fontSettingChecks),
     ("AppearanceSettings", appearanceSettingsChecks),
     ("LinkParser", linkParserChecks),
+    ("UndoPerNote", undoPerNoteChecks),
+    ("UndoRandom", undoRandomChecks),
     ("WebLinks", webLinkChecks),
     ("EditorWebLinkClick", editorWebLinkClickChecks),
     ("TitleRenameFailure", titleRenameFailureChecks),

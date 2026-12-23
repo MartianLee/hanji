@@ -526,7 +526,7 @@ struct ContentView: View {
                     .padding(8).background(Color.orange.opacity(0.15))
                 }
                 MarkdownEditorView(
-                    text: isActivePane ? $appState.activeText : .constant(tab.text),
+                    text: isActivePane ? $appState.activeText : .constant(tab.text), note: tab.buffer,
                     renderers: appState.rendererRegistry, vaultRoot: appState.vaultRoot,
                     cursorOffset: $appState.pendingCursorOffset, fontSize: CGFloat(appState.fontSize),
                     lineHeight: CGFloat(appState.lineHeight), maxLineWidth: readableWidth,
