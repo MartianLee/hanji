@@ -76,6 +76,7 @@ runChecks([
     ("WorkspaceRestoreLegacyPins", workspaceRestoreLegacyPinsChecks),
     ("WorkspaceRestoreEditors", workspaceRestoreEditorsChecks),
     ("TabSwitchKeepsPlace", tabSwitchKeepsPlaceChecks),
+    ("RenameKeepsPlace", renameKeepsPlaceChecks),
     ("TabPosition", tabPositionChecks),
     ("EditorJumpTopLine", editorJumpTopLineChecks),
     ("EditorStartPosition", editorStartPositionChecks),

@@ -290,3 +290,62 @@ func tabSwitchKeepsPlaceChecks() {
         expectEqual(editor.visibleRect.minY, y0, "a tab scrolled into a long paragraph comes back to the same point (\(y))")
     }
 }
+
+/// Renaming the note in the right pane (its title, as InlineTitleView does)
+/// leaves both panes where they were, and moving between panes and tabs
+/// afterwards still keeps each one's place.
+func renameKeepsPlaceChecks() {
+    let (vault, texts) = longNoteVault("renameplace", ["A.md": "Left", "B.md": "Right", "C.md": "Other"])
+    defer { try? FileManager.default.removeItem(at: SearchIndex.indexFileURL(forVault: vault))
+            try? FileManager.default.removeItem(at: vault) }
+    let right = texts["B.md"]!
+    // The left note links to the right one, so the rename rewrites it on disk.
+    let left = texts["A.md"]! + "See [[B]].\n"
+    try? left.write(to: vault.appendingPathComponent("A.md"), atomically: true, encoding: .utf8)
+    let suite = "mk-renameplace-\(UUID().uuidString)"
+    let s = AppState(defaults: UserDefaults(suiteName: suite)!)
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    s.openVault(at: vault)
+    s.openNote(relativePath: "A.md", newTab: true)
+    s.openNote(relativePath: "C.md", newTab: true)
+    s.moveTabToSide(s.activeTabID!, .right)            // [[A], [C]]
+    s.openNote(relativePath: "B.md", newTab: true)     // [[A], [C, *B]], the right pane active
+    guard s.panes.count == 2, s.panes[1].tabs.count == 2 else { expect(false, "setup: [[A], [C, B]]"); return }
+    let leftPane = s.panes[0].id, rightPane = s.panes[1].id
+    let (cTab, bTab) = (s.panes[1].tabs[0].id, s.panes[1].tabs[1].id)
+    guard let h = SplitHarness(s) else { return }
+    defer { h.window.close() }
+
+    let leftTop = offset(of: "## Left 100", in: left), rightTop = offset(of: "## Right 60", in: right)
+    h.click(h.left, atLineOf: leftTop)
+    h.scroll(h.left, toLineOf: leftTop)
+    h.click(h.right, atLineOf: rightTop)
+    h.scroll(h.right, toLineOf: rightTop)
+    h.pump(0.4)
+    expectEqual(s.activePaneID, rightPane, "setup: the right pane active")
+    expectEqual(h.topLine(h.left), leftTop, "setup: left at its line 100")
+    expectEqual(h.topLine(h.right), rightTop, "setup: right at its line 60")
+
+    _ = try? s.rename(vault.appendingPathComponent("B.md"), to: "B renamed")
+    h.pump(2.5)                                         // the vault watcher sees A rewritten
+    expect(s.panes[0].tabs[0].text.hasSuffix("See [[B renamed]].\n"), "setup: the link in the left note followed")
+    expectEqual(s.selectedFile?.name, "B renamed.md", "setup: renamed")
+    expectEqual(h.topLine(h.right), rightTop, "the renamed note stays where it was")
+    expectEqual(h.topLine(h.left), leftTop, "and so does the other pane")
+
+    for round in 1...2 {
+        h.click(h.left, atLineOf: offset(of: "## Left 104", in: left))
+        h.pump(0.4)
+        expectEqual(s.activePaneID, leftPane, "round \(round): into the left pane")
+        expectEqual(h.topLine(h.left), leftTop, "round \(round): the left pane stays where it was")
+        h.click(h.right, atLineOf: offset(of: "## Right 64", in: right))
+        h.pump(0.4)
+        expectEqual(s.activePaneID, rightPane, "round \(round): into the right pane")
+        expectEqual(h.topLine(h.right), rightTop, "round \(round): the renamed note stays where it was")
+    }
+    s.switchTab(cTab)
+    h.pump(0.5)
+    s.switchTab(bTab)
+    h.pump(0.5)
+    expectEqual(h.topLine(h.right), rightTop, "its tab, left and come back to, is where it was")
+}
