@@ -130,6 +130,7 @@ public final class AppState: ObservableObject {
     /// quit) can collect them without waiting for it. Only touched on `saveQueue`.
     private var unsavedAutosaves: [UnsavedAutosave] = []
     private let defaults: UserDefaults
+    private let fm: FileManager
     private static let recentsKey = "io.hanji.recentVaults"
     private static let treeSortKey = "io.hanji.treeSort"
     private static let fontSizeKey = "io.hanji.fontSize"
@@ -142,8 +143,10 @@ public final class AppState: ObservableObject {
     private static func pinsKey(_ root: URL) -> String { "io.hanji.pinned.\(root.standardizedFileURL.path)" }
     private static func workspaceKey(_ root: URL) -> String { "io.hanji.workspace.\(root.standardizedFileURL.path)" }
 
-    public init(defaults: UserDefaults = .standard, autosaveInterval: TimeInterval = 0.8) {
+    public init(defaults: UserDefaults = .standard, autosaveInterval: TimeInterval = 0.8,
+                fileManager: FileManager = .default) {
         self.defaults = defaults
+        fm = fileManager
         self.autosaveInterval = autosaveInterval
         let paths = (defaults.array(forKey: Self.recentsKey) as? [String]) ?? []
         recentVaults = paths.map { URL(fileURLWithPath: $0) }
@@ -181,7 +184,7 @@ public final class AppState: ObservableObject {
             return
         }
         resignEditorFocus()                      // editors are torn down as panes reset (avoid teardown-time hang)
-        let v = Vault(root: root)
+        let v = Vault(root: root, fileManager: fm)
         vault = v
         vaultRoot = root
         files = (try? v.markdownFiles()) ?? []
@@ -1270,11 +1273,12 @@ public final class AppState: ObservableObject {
     public var canUndoFileOperation: Bool { !fileOperations.isEmpty }
 
     /// Undo the most recent file operation (create/rename/move/trash/duplicate/import).
+    /// One that can't be undone right now changes nothing, says why, and stays
+    /// on the stack to try again — unless what it would bring back is gone.
     public func undoLastFileOperation() {
         guard let v = vault else { return }
         settleSaves()
         guard let op = fileOperations.popLast() else { return }
-        let fm = FileManager.default
         switch op {
         case .created(let url), .copied(let url):
             // A created folder that has gained notes since (a sync client, a move)
@@ -1286,44 +1290,103 @@ public final class AppState: ObservableObject {
                                 message: "\u{201C}\(url.lastPathComponent)\u{201D} has notes in it now, so Hanji left it in place.")
                 break
             }
-            _ = try? v.delete(url)                          // to Trash, still recoverable
+            do { try v.delete(url) } catch {                // to Trash, still recoverable
+                guard !isGone(url) else { break }
+                undoFailed(op, "Hanji couldn\u{2019}t move \u{201C}\(url.lastPathComponent)\u{201D} to the Trash: \(error.localizedDescription)")
+            }
         case .renamed(let from, let to, let links), .moved(let from, let to, let links):
-            // The rewritten notes first: their URLs are the ones after the move.
-            reportUnrestored(restore(links), after: "the rename")
+            guard !isGone(to) else { reportGone(to); break }
             let followers = tabsFollowing(to)
-            if (try? fm.moveItem(at: to, to: from)) != nil { retarget(followers, to: from) }
+            // The rewritten notes' URLs are the ones after the move: find where
+            // undoing it puts them while the files are still there to compare.
+            let restored = links.map { (url: place(of: $0.url, moving: to, to: from), previous: $0.previous, replaced: $0.replaced) }
+            // The move first: if it can't happen, the links still name the note.
+            do { try fm.moveItem(at: to, to: from) } catch {
+                let why = (error as? CocoaError)?.code == .fileWriteFileExists
+                    ? "There\u{2019}s another \u{201C}\(from.lastPathComponent)\u{201D} in its old place. Move or rename that one in Finder first: done in Hanji, it would be the next thing undone."
+                    : error.localizedDescription
+                undoFailed(op, "Hanji left \u{201C}\(to.lastPathComponent)\u{201D} and the links to it as they are. \(why)")
+                break
+            }
+            retarget(followers, to: from)
+            restore(restored, after: "the rename")
         case .trashed(let original, let trashed):
+            guard !isGone(trashed) else { reportGone(original); break }
             // Something new took its place meanwhile (a note created over it):
             // that goes to the Trash, so the undo still never destroys anything.
-            if fm.fileExists(atPath: original.path) { _ = try? v.delete(original) }
-            try? fm.moveItem(at: trashed, to: original)
+            do { try v.restoreFromTrash(trashed, to: original) } catch {
+                var message = "Hanji couldn\u{2019}t bring \u{201C}\(original.lastPathComponent)\u{201D} back from the Trash: \(error.localizedDescription)"
+                if case VaultError.leftInTrash(let newer, _) = error {
+                    message += " The newer note that was in its place is in the Trash too, at \(newer.path)."
+                }
+                undoFailed(op, message)
+            }
         case .replaced(let entries):
-            reportUnrestored(restore(entries), after: "the replace")
+            restore(entries, after: "the replace")
         }
         reloadTree()
+    }
+
+    /// Keep an operation that couldn't be undone for another try, and say why.
+    private func undoFailed(_ op: FileOperation, _ message: String) {
+        record(op)
+        notice = Notice(title: "Not undone", message: message + " Undo File Operation (\u{2325}\u{2318}Z) tries again.")
+    }
+
+    private func reportGone(_ url: URL) {
+        notice = Notice(title: "Not undone",
+                        message: "\u{201C}\(url.lastPathComponent)\u{201D} has been moved or deleted outside Hanji since, so there\u{2019}s nothing to put back.")
+    }
+
+    /// Nothing at `url` — not merely something that can't be looked at, or a
+    /// link whose target is missing.
+    private func isGone(_ url: URL) -> Bool {
+        do { _ = try fm.attributesOfItem(atPath: url.path); return false }
+        catch { return (error as? CocoaError)?.code == .fileReadNoSuchFile }
+    }
+
+    /// Where `url` ends up when `old` (it, or a folder it's in) moves to `new`.
+    private func place(of url: URL, moving old: URL, to new: URL) -> URL {
+        let path = relativePath(of: url), base = relativePath(of: old)
+        if path == base { return new }
+        return path.hasPrefix(base + "/") ? new.appendingPathComponent(String(path.dropFirst(base.count + 1))) : url
     }
 
     /// Put back the texts Hanji rewrote — only in files that still hold exactly
     /// what it wrote. One edited since keeps the newer text, and one moved or
     /// deleted since stays gone: an undo must not destroy newer work or
-    /// resurrect a note. Same atomic write path the rewrite used. Returns the
-    /// names of the files left alone.
-    private func restore(_ notes: [RewrittenNote]) -> [String] {
-        guard let v = vault else { return [] }
-        var skipped: [String] = []
+    /// resurrect a note. Same atomic write path the rewrite used. Files left
+    /// alone are named; those that couldn't be read or written are the next undo.
+    private func restore(_ notes: [RewrittenNote], after what: String) {
+        guard let v = vault else { return }
+        var changed: [String] = [], failed: [RewrittenNote] = []
         for entry in notes {
             let file = MarkdownFile(url: entry.url)
-            guard (try? v.read(file)) == entry.replaced else { skipped.append(file.name); continue }
-            try? v.write(entry.previous, to: file)
+            do {
+                guard try v.read(file) == entry.replaced else { changed.append(file.name); continue }
+                try v.write(entry.previous, to: file)
+            } catch let error as CocoaError where Self.notOurText.contains(error.code) {
+                changed.append(file.name)
+            } catch {
+                failed.append(entry)                 // can't be reached now; it may still hold our text
+            }
         }
-        return skipped
+        var message: [String] = []
+        if !changed.isEmpty {
+            message.append("\(Self.list(changed)) changed after \(what), so Hanji left \(changed.count == 1 ? "it" : "them") as \(changed.count == 1 ? "it is" : "they are").")
+        }
+        if !failed.isEmpty {
+            record(.replaced(failed))
+            message.append("Hanji couldn\u{2019}t restore \(Self.list(failed.map(\.url.lastPathComponent))). Undo File Operation (\u{2325}\u{2318}Z) tries again.")
+        }
+        guard !message.isEmpty else { return }
+        notice = Notice(title: "Some notes weren\u{2019}t reverted", message: message.joined(separator: " "))
     }
 
-    private func reportUnrestored(_ skipped: [String], after what: String) {
-        guard !skipped.isEmpty else { return }
-        notice = Notice(title: "Some notes weren\u{2019}t reverted",
-                        message: "\(Self.list(skipped)) changed after \(what), so Hanji left \(skipped.count == 1 ? "it" : "them") as \(skipped.count == 1 ? "it is" : "they are").")
-    }
+    /// Read errors that say a file no longer holds text Hanji wrote: it's gone, or
+    /// isn't UTF-8 any more.
+    private static let notOurText: Set<CocoaError.Code> =
+        [.fileReadNoSuchFile, .fileReadInapplicableStringEncoding, .fileReadCorruptFile]
 
     /// Rewrite every link to the notes `url` → `newURL` moved (one note, or every
     /// note under a folder), announcing how many changed. `before`: every
@@ -1587,16 +1650,25 @@ public final class AppState: ObservableObject {
         guard let url = urlInsideVault(relativePath), let v = vault else { return }
         // Creating over an existing note (Templater's save panel can confirm
         // "Replace") sends the old one to the Trash first — ⌥⌘Z brings it back.
-        if FileManager.default.fileExists(atPath: url.path) {
-            guard let trashed = try? v.delete(url) else { return }
-            record(.trashed(original: url, trashed: trashed))
+        // An autosave of it still in flight lands first, not in the middle.
+        settleAutosaves()
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let trashed = try v.writeReplacing(text, to: MarkdownFile(url: url)) {
+                record(.trashed(original: url, trashed: trashed))
+            }
+        } catch {
+            var message = "Hanji couldn\u{2019}t write \u{201C}\(url.lastPathComponent)\u{201D}: \(error.localizedDescription)"
+            if case VaultError.leftInTrash(let trashed, _) = error {
+                record(.trashed(original: url, trashed: trashed))
+                message += " The note that was there is in the Trash, at \(trashed.path). Undo File Operation (\u{2325}\u{2318}Z) puts it back."
+            }
+            notice = Notice(title: "Couldn\u{2019}t create note", message: message)
+            reloadTree()
+            return
         }
-        // Ensure the parent folder exists, then write atomically via Vault (temp+rename).
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? v.write(text, to: MarkdownFile(url: url))
         reloadTree()
-        pendingCursorOffset = cursorOffset
+        pendingCursorOffset = cursorOffset                  // last: the reload may show another tab
     }
 
     public func openNote(relativePath: String, newTab: Bool = false) {
