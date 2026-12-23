@@ -141,7 +141,7 @@ public final class Host: PluginHost, UIRegistry, EditorContext, CommandRegistry,
             let title = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
             for range in Mentions.unlinked(of: name, in: text) {
                 let (snippet, ranges) = SnippetWindow.make(body: text, around: NSRange(location: range.lowerBound, length: range.count),
-                                                           highlight: name)
+                                                           highlight: [name])
                 out.append(SDKMention(sourcePath: path, sourceTitle: title, snippet: snippet, matchRanges: ranges, range: range))
                 if out.count == 50 { return out }
             }

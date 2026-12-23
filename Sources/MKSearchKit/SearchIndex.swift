@@ -17,7 +17,9 @@ public final class SearchIndex {
         let url = Self.indexFileURL(forVault: vaultRoot)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        dbQueue = try DatabaseQueue(path: url.path)
+        var configuration = Configuration()
+        configuration.prepareDatabase { $0.add(function: Self.pathContains) }
+        dbQueue = try DatabaseQueue(path: url.path, configuration: configuration)
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.create(table: "note") { t in
@@ -222,61 +224,107 @@ public final class SearchIndex {
 
     // MARK: - Search
 
-    /// Full-text search. Queries of 3+ characters use FTS5 trigram MATCH with
-    /// bm25 ranking; shorter ones fall back to LIKE (substring) so 1–2-char
-    /// Korean queries still work.
-    public func search(_ query: String, limit: Int = 50) throws -> [SearchHit] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
-        guard !q.isEmpty else { return [] }
-        struct Stored { let path: String; let title: String; let body: String; let score: Double }
-        let stored: [Stored]
-        if let tag = Self.singleTag(q) {
-            // Exactly one `#tag`: the notes that carry it (or a tag nested under
-            // it), from the tag table — not every note whose text has the letters.
-            let t = tag.lowercased()
-            let nested = Self.likeEscaped(t) + "/%"
-            stored = try dbQueue.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT n.path AS path, n.title AS title, f.body AS body, 0.0 AS score
-                    FROM tag tg
-                    JOIN note n ON n.path = tg.path
-                    JOIN note_fts f ON f.rowid = n.ftsRowid
-                    WHERE tg.tag = ? OR tg.tag LIKE ? ESCAPE '\\'
-                    GROUP BY n.path
-                    ORDER BY n.title COLLATE NOCASE LIMIT ?
-                    """, arguments: [t, nested, limit])
-                .map { Stored(path: $0["path"], title: $0["title"], body: $0["body"], score: $0["score"]) }
-            }
-        } else if q.count >= 3 {
-            let match = "\"" + q.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-            stored = try dbQueue.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT path, title, body, bm25(note_fts) AS score
-                    FROM note_fts WHERE note_fts MATCH ?
-                    ORDER BY score LIMIT ?
-                    """, arguments: [match, limit])
-                .map { Stored(path: $0["path"], title: $0["title"], body: $0["body"], score: $0["score"]) }
-            }
-        } else {
-            // Deliberate full scan: FTS5 trigram cannot MATCH patterns shorter
-            // than 3 chars, and vault sizes keep a LIKE scan cheap. Do not
-            // "optimize" this to MATCH — it errors on short queries.
-            let escaped = q.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-            let like = "%\(escaped)%"
-            stored = try dbQueue.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT path, title, body, 0.0 AS score
-                    FROM note_fts
-                    WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                    ORDER BY (title LIKE ? ESCAPE '\\') DESC, path LIMIT ?
-                    """, arguments: [like, like, like, limit])
-                .map { Stored(path: $0["path"], title: $0["title"], body: $0["body"], score: $0["score"]) }
+    public func search(_ typed: String, limit: Int = 50) throws -> [SearchHit] {
+        try results(for: SearchQuery(typed), limit: limit).hits
+    }
+
+    /// The notes that have everything `query` asks for: those with its words in
+    /// a row as typed first, then the best match (the title counting for more).
+    /// Text of 3+ characters is found with the trigram index; FTS5 can't MATCH
+    /// anything shorter, so 1–2 characters — most Korean words — take a LIKE scan.
+    public func results(for query: SearchQuery, limit: Int = 50) throws -> SearchResults {
+        guard !query.isEmpty else { return .none }
+        var match: [String] = [], short: [String] = []
+        var conditions: [String] = [], arguments: StatementArguments = []
+        func tagCondition(_ tag: String) -> String {
+            arguments += [tag, Self.likeEscaped(tag) + "/%"]
+            return "path IN (SELECT path FROM tag WHERE tag = ? OR tag LIKE ? ESCAPE '\\')"
+        }
+        func pathCondition(_ part: String) -> String {
+            arguments += [part.lowercased()]
+            return "path_contains(path, ?)"
+        }
+        let like = "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
+        func pattern(_ text: String) -> String { "%" + Self.likeEscaped(text) + "%" }
+
+        for text in query.texts {
+            if text.count >= 3 { match.append(Self.ftsString(text)) } else { short.append(text) }
+        }
+        if !match.isEmpty {
+            conditions.append("note_fts MATCH ?")
+            arguments += [match.joined(separator: " AND ")]
+        }
+        for text in short {
+            conditions.append(like)
+            arguments += [pattern(text), pattern(text)]
+        }
+        // Words are looked for in note_fts; tags and folders alone need no text,
+        // and `note` lists the notes without going near it.
+        let (table, id) = query.texts.isEmpty ? ("note", "ftsRowid") : ("note_fts", "rowid")
+        for term in query.include {
+            switch term {
+            case .text: break
+            case .tag(let tag): conditions.append(tagCondition(tag))
+            case .path(let part): conditions.append(pathCondition(part))
             }
         }
-        return stored.map { SearchHit.make(path: $0.path, title: $0.title, body: $0.body,
-                                           query: q, score: $0.score) }
+        for term in query.exclude {
+            switch term {
+            case .text(let text) where text.count >= 3:
+                conditions.append("\(id) NOT IN (SELECT rowid FROM note_fts WHERE note_fts MATCH ?)")
+                arguments += [Self.ftsString(text)]
+            case .text(let text):
+                conditions.append("\(id) NOT IN (SELECT rowid FROM note_fts WHERE \(like))")
+                arguments += [pattern(text), pattern(text)]
+            case .tag(let tag): conditions.append("NOT " + tagCondition(tag))
+            case .path(let part): conditions.append("NOT " + pathCondition(part))
+            }
+        }
+        var order: [String] = []
+        if let phrase = query.phrase, phrase.count >= 3 {
+            order.append("rowid IN (SELECT rowid FROM note_fts WHERE note_fts MATCH ?) DESC")
+            arguments += [Self.ftsString(phrase)]
+        }
+        if !match.isEmpty {
+            order.append("bm25(note_fts, 0, 10, 1)")
+        } else if !short.isEmpty {
+            order.append(short.map { _ in "(title LIKE ? ESCAPE '\\')" }.joined(separator: " + ") + " DESC")
+            arguments += StatementArguments(short.map(pattern))
+        }
+        // Ties go by path, except where that means reading every note MATCH found.
+        order += query.texts.isEmpty ? ["title COLLATE NOCASE", "path"] : [match.isEmpty ? "path" : "rowid"]
+
+        // The ids first, and the text of only the notes shown: sorting the notes
+        // themselves would read every one that matches.
+        let (rows, total): ([Row], Int) = try dbQueue.read { db in
+            let ids = try Int64.fetchAll(db, sql: """
+                SELECT \(id) FROM \(table) WHERE \(id) IS NOT NULL AND \(conditions.joined(separator: " AND "))
+                ORDER BY \(order.joined(separator: ", "))
+                """, arguments: arguments)
+            let one = try db.makeStatement(sql: "SELECT path, title, body FROM note_fts WHERE rowid = ?")
+            return (try ids.prefix(limit).compactMap { try Row.fetchOne(one, arguments: [$0]) }, ids.count)
+        }
+        let looked = query.include.compactMap { term -> String? in
+            switch term {
+            case .text(let text): text
+            case .tag(let tag): "#" + tag
+            case .path: nil
+            }
+        }
+        return SearchResults(hits: rows.map { SearchHit.make(path: $0["path"], title: $0["title"], body: $0["body"], looked: looked) },
+                             total: total)
+    }
+
+    /// `text` as one FTS5 string, none of it syntax.
+    private static func ftsString(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    /// `path_contains(path, part)`, `part` lowercased. Paths are kept as they are
+    /// on disk — Korean often decomposed — and LIKE only ignores the case of ASCII.
+    private static let pathContains = DatabaseFunction("path_contains", argumentCount: 2, pure: true) { values in
+        guard let path = String.fromDatabaseValue(values[0]), let part = String.fromDatabaseValue(values[1]) else { return false }
+        return path.precomposedStringWithCanonicalMapping.lowercased().contains(part)
     }
 
     /// Paths of the notes whose text holds `text` (ignoring case) — candidates
@@ -287,9 +335,8 @@ public final class SearchIndex {
         guard !q.isEmpty else { return [] }
         return try dbQueue.read { db in
             if q.count >= 3 {
-                let match = "\"" + q.replacingOccurrences(of: "\"", with: "\"\"") + "\""
                 return try String.fetchAll(db, sql: "SELECT path FROM note_fts WHERE body MATCH ? LIMIT ?",
-                                           arguments: [match, limit])
+                                           arguments: [Self.ftsString(q), limit])
             }
             return try String.fetchAll(db, sql: "SELECT path FROM note_fts WHERE body LIKE ? ESCAPE '\\' LIMIT ?",
                                        arguments: ["%" + Self.likeEscaped(q) + "%", limit])
@@ -301,13 +348,6 @@ public final class SearchIndex {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "_", with: "\\_")
-    }
-
-    /// The tag name when `query` is exactly one `#tag` and nothing else.
-    static func singleTag(_ query: String) -> String? {
-        let tags = Tags.occurrences(in: query)
-        guard tags.count == 1, tags[0].range == 0..<(query as NSString).length else { return nil }
-        return tags[0].name
     }
 
     // MARK: - Backlinks
@@ -339,7 +379,7 @@ public final class SearchIndex {
             let loc = min(max(0, row.offset), max(0, ns.length - 1))
             let linkRange = NSRange(location: loc, length: 0)
             let (snippet, ranges) = SnippetWindow.make(body: row.body, around: linkRange,
-                                                       highlight: base)
+                                                       highlight: [base])
             return Backlink(sourcePath: row.source, sourceTitle: row.title,
                             snippet: snippet, matchRanges: ranges)
         }

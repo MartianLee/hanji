@@ -199,6 +199,8 @@ runChecks([
     ("SearchIndex", searchIndexChecks),
     ("SearchReindex", searchReindexChecks),
     ("SearchQuery", searchQueryChecks),
+    ("SearchQueryParse", searchQueryParseChecks),
+    ("SearchOperators", searchOperatorChecks),
     ("AppStateSearch", appStateSearchChecks),
     ("IndexScale", indexScaleChecks),
     ("IndexMigration", indexMigrationChecks),

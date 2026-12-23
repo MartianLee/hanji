@@ -2,9 +2,9 @@ import Foundation
 
 /// Builds a context snippet around a position in a body: ±40 UTF-16 units,
 /// snapped to composed-character boundaries (surrogate-pair safe), newlines
-/// flattened, ellipses added, with highlight ranges for a needle (cap 5).
+/// flattened, ellipses added, with highlight ranges for the needles (cap 5).
 public enum SnippetWindow {
-    public static func make(body: String, around center: NSRange, highlight needle: String)
+    public static func make(body: String, around center: NSRange, highlight needles: [String])
         -> (text: String, ranges: [Range<Int>]) {
         let ns = body as NSString
         let start = max(0, center.location - 40)
@@ -15,16 +15,7 @@ public enum SnippetWindow {
         if window.location > 0 { snippet = "…" + snippet }
         if NSMaxRange(window) < ns.length { snippet += "…" }
 
-        let sns = snippet as NSString
-        var ranges: [Range<Int>] = []
-        var cursor = 0
-        while ranges.count < 5, !needle.isEmpty {
-            let r = sns.range(of: needle, options: [.caseInsensitive],
-                              range: NSRange(location: cursor, length: sns.length - cursor))
-            guard r.location != NSNotFound else { break }
-            ranges.append(r.location..<NSMaxRange(r))
-            cursor = NSMaxRange(r)
-        }
-        return (snippet, ranges)
+        let ranges = Matches.merged(Matches.ranges(of: needles, in: snippet as NSString)).prefix(5)
+        return (snippet, Array(ranges))
     }
 }

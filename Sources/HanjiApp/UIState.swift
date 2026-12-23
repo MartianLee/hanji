@@ -26,6 +26,7 @@ final class UIState: ObservableObject {
     func search(_ query: String) {
         sidebarMode = .search
         leftSidebarVisible = true
+        replaceVisible = false                   // that looks for the text as it is
         searchRequest = query
     }
     /// Show the search panel, with the keyboard in its field. The sidebar may

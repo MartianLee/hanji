@@ -118,7 +118,10 @@ To reproduce the tables:
   it was written; the status bar says how many, and ⌥⌘Z undoes the rename and
   the rewrites together.
 - **Command palette (⌘P)**, **quick switcher (⌘O)**, **global search (⇧⌘F)** over
-  a persistent SQLite FTS5 index (Korean-friendly trigram tokenizer).
+  a persistent SQLite FTS5 index (Korean-friendly trigram tokenizer). Search
+  finds the notes that have all the words, wherever they are; `"some words"` finds
+  them as written, `-word` leaves notes out, and `path:folder` and `tag:name` (or
+  `#name`) narrow it down.
 - **Vault-wide find & replace (⌥⇧⌘F)**: literal match with a case toggle, a
   confirmation that states how many occurrences in how many notes, and one
   **⌥⌘Z** that reverts the entire batch.

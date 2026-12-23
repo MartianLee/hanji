@@ -40,6 +40,13 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   quietly going back to the old one.
 
 ### Workspace
+- Search finds notes that have all the words you type, wherever they are; it used
+  to need them side by side. Notes with the words as typed come first, then the
+  best matches, a title counting for more (#14).
+- Search operators: `"some words"` exactly as written, `-word` to leave notes out,
+  `path:folder`, and `tag:name` or `#name`, in any combination. With the replace
+  row open the field is still taken as it is (#14).
+- Search says how many notes it found, and how many matches each has (#14).
 - ⇧⌘F, ⌥⇧⌘F and a clicked `#tag` show the file sidebar when it's hidden. Alerts
   show with it hidden too.
 - ⌘T opens an empty "New tab" instead of creating an Untitled note, as in

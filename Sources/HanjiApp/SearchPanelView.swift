@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCore
+import MarkdownCore
 import MKSearchKit
 
 /// Obsidian-style sidebar search: debounced query over the vault FTS index,
@@ -9,7 +10,7 @@ struct SearchPanelView: View {
     @EnvironmentObject var uiState: UIState
 
     @State private var query = ""
-    @State private var hits: [SearchHit] = []
+    @State private var results = SearchResults.none
     @FocusState private var focused: Bool
 
     // Vault-wide replace. The match count is only computed when the user asks to
@@ -92,16 +93,34 @@ struct SearchPanelView: View {
             if query.isEmpty {
                 Spacer()
                 Text("Type to search the vault").font(.callout).foregroundStyle(.secondary)
+                if !uiState.replaceVisible { operatorHelp }
                 Spacer()
-            } else if hits.isEmpty {
+            } else if results.hits.isEmpty {
                 Spacer()
                 Text("No results").font(.callout).foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List(hits) { hit in
+                Text(countLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                List(results.hits) { hit in
                     Button { open(hit) } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(hit.title).fontWeight(.medium).lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(hit.title).fontWeight(.medium).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if hit.matchCount > 0 {
+                                    Text("\(hit.matchCount)")
+                                        .font(.caption2).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(.quaternary, in: Capsule())
+                                        .help(hit.matchCount == 1 ? "1 match in the note" : "\(hit.matchCount) matches in the note")
+                                }
+                            }
                             Text(highlighted(hit))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -127,6 +146,7 @@ struct SearchPanelView: View {
             runSearch()
         }
         .onChange(of: appState.searchIndexUpdatedAt) { _, _ in runSearch() }
+        .onChange(of: uiState.replaceVisible) { _, _ in runSearch() }
         .onChange(of: uiState.searchFocusToken) { _, _ in focused = true }
         .onChange(of: uiState.searchRequest) { _, _ in takeSearchRequest() }
         .alert("Replace in vault?", isPresented: $confirming) {
@@ -135,6 +155,25 @@ struct SearchPanelView: View {
         } message: {
             Text(confirmMessage)
         }
+    }
+
+    /// What can be typed besides words, while there's nothing typed.
+    private var operatorHelp: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+            ForEach([("\"some words\"", "exactly that"), ("-word", "without it"),
+                     ("path:folder", "in a folder or file name"), ("tag:name", "with a tag")], id: \.0) { typed, meaning in
+                GridRow {
+                    Text(typed).font(.caption.monospaced())
+                    Text(meaning).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private var countLabel: String {
+        let notes = results.total == 1 ? "1 note" : "\(results.total) notes"
+        return results.hits.count < results.total ? "First \(results.hits.count) of \(notes)" : notes
     }
 
     private var confirmMessage: String {
@@ -165,8 +204,10 @@ struct SearchPanelView: View {
     }
 
     private func runSearch() {
-        guard !query.isEmpty, let index = appState.searchIndex else { hits = []; return }
-        hits = (try? index.search(query)) ?? []
+        guard !query.isEmpty, let index = appState.searchIndex else { results = .none; return }
+        // Replacing takes the field as it is, operators and all: show the notes
+        // that has to do with, not the ones a search for it would find.
+        results = (try? index.results(for: uiState.replaceVisible ? .literal(query) : SearchQuery(query))) ?? .none
     }
 
     private func open(_ hit: SearchHit) {
