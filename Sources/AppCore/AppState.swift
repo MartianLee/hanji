@@ -33,7 +33,6 @@ public final class AppState: ObservableObject {
     @Published public private(set) var missingOnDisk = false {
         didSet { liveBuffer?.missingOnDisk = missingOnDisk }
     }
-    @Published public var index: MetadataIndex = MetadataIndex()
     @Published public var recentVaults: [URL] = []
     /// A caret jump for the live editor. Setting it (or clearing it) drops the
     /// previous jump's placement below: a jump that wants one sets it after —
@@ -109,7 +108,11 @@ public final class AppState: ObservableObject {
     public private(set) var searchIndex: SearchIndex?
     /// Bumps whenever a background reindex completes (search panel refresh hook).
     @Published public private(set) var searchIndexUpdatedAt = Date()
-    private let searchQueue = DispatchQueue(label: "io.hanji.searchindex", qos: .utility)
+    private let reindexing = LatestWork(queue: DispatchQueue(label: "io.hanji.searchindex", qos: .utility))
+    private let listing = LatestWork(queue: DispatchQueue(label: "io.hanji.listing", qos: .userInitiated))
+    /// Counts the listings made on the main thread: one made in the background
+    /// is dropped when a newer one was made here meanwhile.
+    private var listingsMade = 0
     /// Writes the open notes' buffers, and keeps their saved text and conflicts.
     private lazy var saves = SaveCoordinator(openNotes: { [weak self] in self?.openBuffers() ?? [] })
     /// Whether an autosave is still on its way to disk.
@@ -178,9 +181,9 @@ public final class AppState: ObservableObject {
         let v = Vault(root: root, fileManager: fm)
         vault = v
         vaultRoot = root
+        listingsMade += 1
         files = (try? v.markdownFiles()) ?? []
         tree = (try? v.tree(sort: treeSort)) ?? []
-        index = (try? MetadataIndex.build(from: v)) ?? MetadataIndex()
         panes = [Pane()]                         // first, so clearing the fields below
         activePaneID = panes[0].id               // can't write into the old vault's buffers
         selectedFile = nil
@@ -191,21 +194,40 @@ public final class AppState: ObservableObject {
         fileOperations = []                      // undo history belongs to the vault it came from
         addRecent(root)
         watcher?.stop()
-        watcher = VaultWatcher(root: root) { [weak self] in self?.reloadTree() }
+        watcher = VaultWatcher(root: root) { [weak self] in self?.reloadAfterDiskChange() }
         searchIndex = try? SearchIndex(vaultRoot: root)
         scheduleReindex()
         guard restoringWorkspace else { return }
         if !restoreWorkspace() { restorePins() }
     }
 
-    /// Rebuild tree/files/index from disk (our ops and the FS watcher both call
-    /// this; it is idempotent). Reconciles every open tab against disk.
+    /// Rebuild tree/files/index from disk, now: what our own file operations call,
+    /// as they go on to use the result. Reconciles every open tab against disk.
     public func reloadTree() {
         guard let v = vault else { return }
+        listingsMade += 1
         tree = (try? v.tree(sort: treeSort)) ?? []
         files = (try? v.markdownFiles()) ?? files
         reconcileTabs()
         scheduleReindex()
+    }
+
+    /// The same for the FS watcher, which fires after every save too: the vault is
+    /// listed in the background, so typing doesn't wait for it in a large vault.
+    private func reloadAfterDiskChange() {
+        guard let v = vault else { return }
+        reconcileTabs()
+        scheduleReindex()
+        let sort = treeSort, made = listingsMade
+        listing.request { [weak self] in
+            let tree = (try? v.tree(sort: sort)) ?? []
+            let files = try? v.markdownFiles()
+            DispatchQueue.main.async {
+                guard let self, self.listingsMade == made else { return }
+                self.tree = tree
+                if let files { self.files = files }
+            }
+        }
     }
 
     /// Reconcile every open note against disk after an FS change, once per note
@@ -901,12 +923,15 @@ public final class AppState: ObservableObject {
 
     /// Background reindex. A full pass with mtime-skip is cheap and
     /// self-correcting, so every write path and the FS watcher just call this;
-    /// the serial utility queue coalesces bursts.
+    /// a burst of calls costs the running pass and one more.
     public func scheduleReindex() {
         guard let index = searchIndex, let root = vaultRoot else { return }
-        searchQueue.async { [weak self] in
+        reindexing.request { [weak self] in
             guard (try? index.reindexAll(vault: root)) != nil else { return }
-            DispatchQueue.main.async { self?.searchIndexUpdatedAt = Date() }
+            DispatchQueue.main.async {
+                guard let self, self.searchIndex === index else { return }   // another vault is open
+                self.searchIndexUpdatedAt = Date()
+            }
         }
     }
 

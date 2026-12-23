@@ -11,7 +11,6 @@ func appStateChecks() {
     let state = AppState(defaults: UserDefaults(suiteName: "mk-as-\(UUID().uuidString)")!)
     state.openVault(at: root)
     expectEqual(state.files.count, 1, "openVault loads files")
-    expectEqual(state.index.notes.first?.title ?? "", "A", "openVault builds index")
 
     state.open(state.files[0], newTab: true)
     expectEqual(state.activeText, "# A\nx", "open loads active text")

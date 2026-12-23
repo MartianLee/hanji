@@ -9,7 +9,7 @@ import MarkdownCore
 public final class SearchIndex {
     private let dbQueue: DatabaseQueue
     /// Serializes whole-vault reindex passes: a background pass (AppState's
-    /// searchQueue) and a direct call must not interleave their mtime-skip
+    /// reindex queue) and a direct call must not interleave their mtime-skip
     /// reads/writes, or a just-saved note can be left unindexed.
     private let reindexLock = NSLock()
 
@@ -69,6 +69,22 @@ public final class SearchIndex {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }
+        migrator.registerMigration("v5") { db in
+            // Every note's old rows are deleted before its new ones go in, so each
+            // table has to find them without reading the rest of the vault's. FTS5
+            // can only look a row up by rowid: `note` keeps it.
+            try db.create(indexOn: "link", columns: ["source"])
+            try db.create(indexOn: "tag", columns: ["path"])
+            try db.create(indexOn: "field", columns: ["path"])
+            try db.alter(table: "note") { t in t.add(column: "ftsRowid", .integer) }
+            // From the rows already here: re-deriving them would read every note.
+            try db.execute(sql: """
+                CREATE TEMP TABLE fts_row (path TEXT PRIMARY KEY, id INTEGER NOT NULL);
+                INSERT OR REPLACE INTO fts_row SELECT path, rowid FROM note_fts;
+                UPDATE note SET ftsRowid = (SELECT id FROM fts_row WHERE fts_row.path = note.path);
+                DROP TABLE fts_row;
+                """)
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -96,7 +112,9 @@ public final class SearchIndex {
         // One read up front instead of a DB roundtrip per file.
         let storedMtimes: [String: Double] = try dbQueue.read { db in
             var out: [String: Double] = [:]
-            for row in try Row.fetchAll(db, sql: "SELECT path, mtime FROM note") {
+            // A row without `ftsRowid` was written by an earlier version of the
+            // app, run again on this index: index its note afresh.
+            for row in try Row.fetchAll(db, sql: "SELECT path, mtime FROM note WHERE ftsRowid IS NOT NULL") {
                 out[row["path"]] = row["mtime"]
             }
             return out
@@ -139,8 +157,8 @@ public final class SearchIndex {
     public func remove(paths: [String]) throws {
         try dbQueue.write { db in
             for path in paths {
+                try Self.deleteText(of: path, in: db)
                 try db.execute(sql: "DELETE FROM note WHERE path = ?", arguments: [path])
-                try db.execute(sql: "DELETE FROM note_fts WHERE path = ?", arguments: [path])
                 try db.execute(sql: "DELETE FROM link WHERE source = ?", arguments: [path])
                 try db.execute(sql: "DELETE FROM tag WHERE path = ?", arguments: [path])
                 try db.execute(sql: "DELETE FROM field WHERE path = ?", arguments: [path])
@@ -161,11 +179,11 @@ public final class SearchIndex {
         let body = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").precomposedStringWithCanonicalMapping
         let title = url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
         try dbQueue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO note (path, title, mtime) VALUES (?, ?, ?)",
-                           arguments: [path, title, mtime])
-            try db.execute(sql: "DELETE FROM note_fts WHERE path = ?", arguments: [path])
+            try Self.deleteText(of: path, in: db)
             try db.execute(sql: "INSERT INTO note_fts (path, title, body) VALUES (?, ?, ?)",
                            arguments: [path, title, body])
+            try db.execute(sql: "INSERT OR REPLACE INTO note (path, title, mtime, ftsRowid) VALUES (?, ?, ?, ?)",
+                           arguments: [path, title, mtime, db.lastInsertedRowID])
             try db.execute(sql: "DELETE FROM link WHERE source = ?", arguments: [path])
             for ref in LinkParser.links(in: body) {
                 try db.execute(sql: "INSERT INTO link (source, target, offset) VALUES (?, ?, ?)",
@@ -181,6 +199,18 @@ public final class SearchIndex {
                 try db.execute(sql: "INSERT INTO field (path, key, value) VALUES (?, ?, ?)",
                                arguments: [path, key, value])
             }
+        }
+    }
+
+    /// Delete a note's `note_fts` row, before its `note` row changes. By rowid:
+    /// by path, FTS5 reads every note's row.
+    private static func deleteText(of path: String, in db: Database) throws {
+        guard let note = try Row.fetchOne(db, sql: "SELECT ftsRowid FROM note WHERE path = ?",
+                                          arguments: [path]) else { return }
+        if let id: Int64 = note["ftsRowid"] {
+            try db.execute(sql: "DELETE FROM note_fts WHERE rowid = ?", arguments: [id])
+        } else {
+            try db.execute(sql: "DELETE FROM note_fts WHERE path = ?", arguments: [path])
         }
     }
 
@@ -210,7 +240,7 @@ public final class SearchIndex {
                     SELECT n.path AS path, n.title AS title, f.body AS body, 0.0 AS score
                     FROM tag tg
                     JOIN note n ON n.path = tg.path
-                    JOIN note_fts f ON f.path = tg.path
+                    JOIN note_fts f ON f.rowid = n.ftsRowid
                     WHERE tg.tag = ? OR tg.tag LIKE ? ESCAPE '\\'
                     GROUP BY n.path
                     ORDER BY n.title COLLATE NOCASE LIMIT ?
@@ -297,7 +327,7 @@ public final class SearchIndex {
                 SELECT l.source AS source, n.title AS title, f.body AS body, MIN(l.offset) AS offset
                 FROM link l
                 JOIN note n ON n.path = l.source
-                JOIN note_fts f ON f.path = l.source
+                JOIN note_fts f ON f.rowid = n.ftsRowid
                 WHERE l.target IN (\(placeholders))
                 GROUP BY l.source
                 ORDER BY n.title COLLATE NOCASE

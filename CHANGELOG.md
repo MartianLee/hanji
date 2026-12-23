@@ -61,6 +61,10 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
   again; so can links or replaced text that couldn't be written back (#22).
 - Creating a note over an existing one keeps the old one in place when the new
   one can't be written, or says where in the Trash it is (#22).
+- Large vaults open and index faster: opening one no longer reads every note
+  before showing it, the first search index grows in step with the vault instead
+  of far faster, and a burst of saves costs at most one more scan. The file tree
+  is refreshed in the background after a save (#23, #6).
 
 ## [0.1.0] - 2026-09-26
 

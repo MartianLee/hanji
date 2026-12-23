@@ -203,8 +203,8 @@ v0.1 — early, and under active development.
   logic/tests but were hard to exercise with synthetic input during development
   — please report anything off.
 - Performance/correctness debt being tracked: async search for very large
-  vaults; a `field(path)` / `tag(path)` index for big query result sets; a one-time
-  full-vault read on vault open for iCloud vaults. Contributions welcome — see
+  vaults; a one-time full-vault read when an iCloud vault is first opened.
+  Contributions welcome — see
   CONTRIBUTING.
 
 ## License
