@@ -105,30 +105,15 @@ public final class AppState: ObservableObject {
     private var watcher: VaultWatcher?
     private var autosaveCancellable: AnyCancellable?
     private var workspaceCancellable: AnyCancellable?
-    private var conflictPaused = false
     private let autosaveInterval: TimeInterval
     public private(set) var searchIndex: SearchIndex?
     /// Bumps whenever a background reindex completes (search panel refresh hook).
     @Published public private(set) var searchIndexUpdatedAt = Date()
     private let searchQueue = DispatchQueue(label: "io.hanji.searchindex", qos: .utility)
-    private let saveQueue = DispatchQueue(label: "io.hanji.save", qos: .utility)
-    /// Notes with an autosave on the save queue, and the disk contents that are
-    /// our own while it's there: the text before that save and the text it
-    /// writes. Until it lands the note is only provisionally clean, so anything
-    /// else on disk is someone else's change (a conflict), not a reason to reload.
-    private var autosavesInFlight: [URL: [String]] = [:]
+    /// Writes the open notes' buffers, and keeps their saved text and conflicts.
+    private lazy var saves = SaveCoordinator(openNotes: { [weak self] in self?.openBuffers() ?? [] })
     /// Whether an autosave is still on its way to disk.
-    public var hasSavesInFlight: Bool { !autosavesInFlight.isEmpty }
-    /// An autosave that didn't reach disk: the write failed, or the file held a
-    /// version the note hadn't seen.
-    private struct UnsavedAutosave {
-        enum Reason { case failed(Error), changedOnDisk(String) }
-        let file: MarkdownFile, text: String, previous: String, reason: Reason
-    }
-    /// Autosaves that didn't reach disk, not yet applied on main. Recorded here
-    /// rather than carried by the callback, so whoever needs to know now (a
-    /// quit) can collect them without waiting for it. Only touched on `saveQueue`.
-    private var unsavedAutosaves: [UnsavedAutosave] = []
+    public var hasSavesInFlight: Bool { saves.hasSavesInFlight }
     private let defaults: UserDefaults
     private let fm: FileManager
     private static let recentsKey = "io.hanji.recentVaults"
@@ -162,9 +147,15 @@ public final class AppState: ObservableObject {
         textFont = defaults.string(forKey: Self.textFontKey) ?? ""
         codeFont = defaults.string(forKey: Self.codeFontKey) ?? ""
         activePaneID = panes.first?.id
+        saves.onChange = { [weak self] in self?.refreshLive() }
+        saves.onWritten = { [weak self] in self?.scheduleReindex() }
+        saves.onFailure = { [weak self] file, error in self?.reportSaveFailure(file, error) }
         autosaveCancellable = $activeText
             .debounce(for: .seconds(autosaveInterval), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.autosave() }
+            .sink { [weak self] _ in
+                guard let self, let vault = self.vault, let note = self.liveBuffer else { return }
+                self.saves.autosave(note, in: vault)
+            }
         // The workspace is also written on quit; this keeps a crash from losing
         // more than the last second of tab changes.
         workspaceCancellable = objectWillChange
@@ -197,7 +188,6 @@ public final class AppState: ObservableObject {
         savedText = ""
         externalConflict = nil
         missingOnDisk = false
-        conflictPaused = false
         fileOperations = []                      // undo history belongs to the vault it came from
         addRecent(root)
         watcher?.stop()
@@ -237,19 +227,7 @@ public final class AppState: ObservableObject {
             }
         }
         for buffer in openBuffers() {
-            if let own = autosavesInFlight[buffer.file.url] {
-                if let disk = try? vault.read(buffer.file), !own.contains(disk) { buffer.externalConflict = disk }
-                continue
-            }
-            guard let disk = try? vault.read(buffer.file), disk != buffer.savedText else { continue }
-            if buffer.externalConflict != nil || buffer.isDirty {
-                // (Changed again while the banner is up: offer what's on disk now,
-                // or "Reload" would restore a version that's already gone.)
-                buffer.externalConflict = disk
-            } else {
-                buffer.text = disk
-                buffer.savedText = disk
-            }
+            if let disk = try? vault.read(buffer.file) { saves.diskHolds(disk, for: buffer) }
         }
         refreshLive()
         dedupeTabs()
@@ -386,11 +364,11 @@ public final class AppState: ObservableObject {
     private func refreshLive() {
         guard let b = liveBuffer else { return }
         if selectedFile?.url != b.file.url { selectedFile = b.file }
-        if activeText != b.text { activeText = b.text }
-        if savedText != b.savedText { savedText = b.savedText }
+        // Code units, as in `isDirty`: text that only looks the same is a change.
+        if !(activeText as NSString).isEqual(to: b.text) { activeText = b.text }
+        if !(savedText as NSString).isEqual(to: b.savedText) { savedText = b.savedText }
         if externalConflict != b.externalConflict { externalConflict = b.externalConflict }
         if missingOnDisk != b.missingOnDisk { missingOnDisk = b.missingOnDisk }
-        conflictPaused = b.externalConflict != nil || b.missingOnDisk
     }
 
     /// Load the working fields from a tab's note (its buffer), and take the
@@ -403,7 +381,6 @@ public final class AppState: ObservableObject {
         savedText = tab.savedText
         externalConflict = tab.externalConflict
         missingOnDisk = tab.missingOnDisk
-        conflictPaused = (tab.externalConflict != nil) || tab.missingOnDisk
         guard !keepingView else { return }
         let length = (tab.text as NSString).length
         let caret = min(max(tab.position.caret, 0), length)
@@ -422,28 +399,6 @@ public final class AppState: ObservableObject {
         savedText = ""
         externalConflict = nil
         missingOnDisk = false
-        conflictPaused = false
-    }
-
-    /// Synchronous write of a note's buffer if dirty. False when the edits are
-    /// still only in memory (a failed write — the user has been told — or a
-    /// conflict or missing file waiting on the user).
-    @discardableResult
-    private func flush(_ buffer: NoteBuffer) -> Bool {
-        guard buffer.isDirty, let vault else { return true }
-        guard buffer.externalConflict == nil, !buffer.missingOnDisk else { return false }
-        switch write(buffer.text, to: buffer.file, with: vault, over: buffer.savedText) {
-        case .failed: return false
-        case .changedOnDisk(let disk):
-            buffer.externalConflict = disk
-            refreshLive()
-            return false
-        case .written: break
-        }
-        buffer.savedText = buffer.text
-        refreshLive()
-        scheduleReindex()
-        return true
     }
 
     /// Open a note, Obsidian-style: in the current tab, which remembers the note
@@ -610,7 +565,7 @@ public final class AppState: ObservableObject {
         if stillShown {
             flushPendingSave()
         } else {
-            settleAutosaves()
+            saves.settle()
             if externalConflict != nil {
                 notice = Notice(title: "Resolve the conflict first",
                                 message: "\u{201C}\(current.file.name)\u{201D} changed on disk while it had unsaved edits. Choose \u{201C}Reload from disk\u{201D} or \u{201C}Keep my edits\u{201D} in the note before leaving it.")
@@ -690,7 +645,7 @@ public final class AppState: ObservableObject {
         let wasActive = id == pane.activeTabID
         // Pinned tabs stay until unpinned (⌘W and the tab's close button do nothing).
         if pane.tabs[idx].isPinned { return }
-        settleAutosaves()
+        saves.settle()
         // A tab still waiting on the "changed on disk" banner holds two versions the
         // user hasn't chosen between: closing would either drop the edits or write
         // them over the other version. Ask for the choice first.
@@ -705,7 +660,7 @@ public final class AppState: ObservableObject {
             return
         }
         // A tab whose edits couldn't be saved stays open — closing it would throw them away.
-        guard wasActive ? flushPendingSave() : flush(pane.tabs[idx].buffer) else { return }
+        guard let vault, saves.save(pane.tabs[idx].buffer, in: vault) else { return }
         objectWillChange.send()
         pane.tabs.remove(at: idx)
         if wasActive {
@@ -869,13 +824,10 @@ public final class AppState: ObservableObject {
     /// failed write or an unresolved conflict — so the caller can stop and say so.
     public func saveAllForClose() -> [String] {
         persistWorkspace()                       // the tabs to reopen with the vault
-        applyUnsavedAutosaves()                  // waits for in-flight autosaves too
-        var unsaved: [String] = []
-        if !flushPendingSave(), let file = selectedFile { unsaved.append(file.name) }
-        let live = liveBuffer
-        for buffer in openBuffers() where buffer !== live {
-            if !flush(buffer) { unsaved.append(buffer.file.name) }
-        }
+        guard let vault else { return [] }
+        let live = liveBuffer                    // first: its failure is the one reported
+        let notes = (live.map { [$0] } ?? []) + openBuffers().filter { $0 !== live }
+        let unsaved = saves.saveAll(notes, in: vault).map(\.file.name)
         var seen = Set<String>()
         return unsaved.filter { seen.insert($0).inserted }
     }
@@ -900,122 +852,14 @@ public final class AppState: ObservableObject {
     /// user has been told) or a conflict is waiting to be resolved.
     @discardableResult
     public func flushPendingSave() -> Bool {
-        guard isDirty, let file = selectedFile, let vault else { return true }
-        guard !conflictPaused else { return false }
-        switch write(activeText, to: file, with: vault, over: savedText) {
-        case .failed: return false
-        case .changedOnDisk(let disk):
-            externalConflict = disk          // someone else's change we hadn't seen yet
-            conflictPaused = true
-            return false
-        case .written: break
-        }
-        savedText = activeText
-        scheduleReindex()
-        return true
-    }
-
-    /// Debounced autosave: write OFF the main thread so a save never blocks
-    /// typing (iCloud writes can stall on file coordination). The baseline is
-    /// marked clean immediately so a follow-up watcher fire sees no conflict;
-    /// if the write then fails, the note is marked dirty again.
-    private func autosave() {
-        guard !conflictPaused, isDirty, let file = selectedFile, let vault else { return }
-        let text = activeText
-        let previous = savedText
-        savedText = text
-        autosavesInFlight[file.url, default: []] += [previous, text]
-        saveQueue.async { [weak self] in
-            // Never write over a change we haven't seen: the file must still hold
-            // the version the note last saw (or already hold this text).
-            let reason: UnsavedAutosave.Reason
-            if let current = try? vault.read(file), current != previous, current != text {
-                reason = .changedOnDisk(current)
-            } else {
-                do {
-                    try vault.write(text, to: file)
-                    DispatchQueue.main.async { self?.scheduleReindex(); self?.autosaveLanded(file, previous, text) }
-                    return
-                } catch { reason = .failed(error) }
-            }
-            self?.unsavedAutosaves.append(UnsavedAutosave(file: file, text: text, previous: previous, reason: reason))
-            DispatchQueue.main.async { self?.applyUnsavedAutosaves(); self?.autosaveLanded(file, previous, text) }
-        }
-    }
-
-    /// An autosave finished (either way): its contents are no longer "ours in flight".
-    private func autosaveLanded(_ file: MarkdownFile, _ previous: String, _ text: String) {
-        var own = autosavesInFlight[file.url] ?? []
-        for t in [previous, text] { if let i = own.firstIndex(of: t) { own.remove(at: i) } }
-        autosavesInFlight[file.url] = own.isEmpty ? nil : own
-    }
-
-    /// Apply every autosave recorded so far that didn't reach disk: the note goes
-    /// back to unsaved, with the conflict banner or the failure reported. Waiting
-    /// on the serial save queue also lets any autosave still in flight finish
-    /// (and record) first. Each is applied once, here or from its callback.
-    private func applyUnsavedAutosaves() {
-        let unsaved = saveQueue.sync { () -> [UnsavedAutosave] in
-            defer { unsavedAutosaves = [] }
-            return unsavedAutosaves
-        }
-        // The note's buffer — whether it's still the open note or the user moved
-        // on. Dirty again only if it still claims `text` was saved. Newest first:
-        // a run of them goes back to the version before the first, the last one
-        // that was on disk.
-        for u in unsaved.reversed() {
-            for buffer in openBuffers() where buffer.file.url == u.file.url && buffer.savedText == u.text {
-                buffer.savedText = u.previous
-            }
-        }
-        for u in unsaved {
-            switch u.reason {
-            case .changedOnDisk(let disk):
-                // Still that version: an earlier autosave failed, nobody changed it.
-                for buffer in openBuffers() where buffer.file.url == u.file.url && buffer.savedText != disk {
-                    buffer.externalConflict = disk
-                }
-                refreshLive()
-            case .failed(let error):
-                refreshLive()
-                reportSaveFailure(u.file, error)
-            }
-        }
-    }
-
-    /// Before a note's buffer can be dropped (its tab closes or shows another
-    /// note): an autosave in flight has only provisionally marked it clean.
-    private func settleAutosaves() {
-        if hasSavesInFlight { applyUnsavedAutosaves() }
-    }
-
-    private enum WriteResult { case written, failed, changedOnDisk(String) }
-
-    /// Every save goes through the serial save queue, so a synchronous save can't
-    /// land before — and be overwritten by — an older autosave still in flight.
-    /// With a `baseline` (the version the note last saw), a file that now holds
-    /// something else isn't written over: that's a change we haven't seen.
-    private func write(_ text: String, to file: MarkdownFile, with vault: Vault,
-                       over baseline: String? = nil) -> WriteResult {
-        do {
-            let changed: String? = try saveQueue.sync {
-                if let baseline, let current = try? vault.read(file), current != baseline, current != text {
-                    return current
-                }
-                try vault.write(text, to: file)
-                return nil
-            }
-            return changed.map(WriteResult.changedOnDisk) ?? .written
-        } catch {
-            reportSaveFailure(file, error)
-            return .failed
-        }
+        guard let vault, let note = liveBuffer else { return true }
+        return saves.save(note, in: vault)
     }
 
     /// Before moving or rewriting files: let any in-flight autosave land (so it
     /// can't recreate a path that's about to move) and save the open note.
     private func settleSaves() {
-        applyUnsavedAutosaves()
+        saves.settle()
         flushPendingSave()
     }
 
@@ -1584,7 +1428,7 @@ public final class AppState: ObservableObject {
         let followers = tabsFollowing(url)
         for f in followers {
             guard let tab = f.pane.tabs.first(where: { $0.id == f.tabID }) else { continue }
-            if !flush(tab.buffer) {
+            if !saves.save(tab.buffer, in: v) {
                 if notice == nil {
                     notice = Notice(title: "Not moved to the Trash",
                                     message: "\u{201C}\(tab.file.name)\u{201D} has edits that couldn\u{2019}t be saved yet, so Hanji left it where it is.")
@@ -1651,7 +1495,7 @@ public final class AppState: ObservableObject {
         // Creating over an existing note (Templater's save panel can confirm
         // "Replace") sends the old one to the Trash first — ⌥⌘Z brings it back.
         // An autosave of it still in flight lands first, not in the middle.
-        settleAutosaves()
+        saves.settle()
         do {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if let trashed = try v.writeReplacing(text, to: MarkdownFile(url: url)) {
@@ -1681,13 +1525,10 @@ public final class AppState: ObservableObject {
 
     /// Missing-note banner, "Save again": write the note back where it was.
     public func restoreMissingNote() {
-        guard missingOnDisk, let file = selectedFile, let vault else { return }
-        try? FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(),
+        guard missingOnDisk, let note = liveBuffer, let vault else { return }
+        try? FileManager.default.createDirectory(at: note.file.url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        guard case .written = write(activeText, to: file, with: vault) else { return }
-        savedText = activeText
-        missingOnDisk = false
-        conflictPaused = externalConflict != nil
+        guard saves.writeBack(note, in: vault) else { return }
         reloadTree()
     }
 
@@ -1702,21 +1543,14 @@ public final class AppState: ObservableObject {
 
     /// Conflict banner: discard my unsaved edits and take the on-disk version.
     public func resolveConflictReloadingDisk() {
-        guard let recorded = externalConflict else { return }
-        let diskText = selectedFile.flatMap { try? vault?.read($0) } ?? recorded   // what's there now
-        activeText = diskText
-        savedText = diskText
-        externalConflict = nil
-        conflictPaused = false
+        guard let vault, let note = liveBuffer else { return }
+        saves.takeDiskVersion(note, in: vault)
     }
 
     /// Conflict banner: keep my edits and write them over the on-disk version.
     public func resolveConflictKeepingMine() {
-        guard let diskText = externalConflict else { return }
-        savedText = diskText                        // now activeText != savedText → dirty
-        externalConflict = nil
-        conflictPaused = false
-        flushPendingSave()                          // write my version to disk
+        guard let vault, let note = liveBuffer else { return }
+        saves.keepMine(note, in: vault)
     }
 }
 
