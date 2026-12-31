@@ -2,15 +2,10 @@ import SwiftUI
 import AppKit
 import AppCore
 import ExtensionSDK
-import WordCountPlugin
-import PeriodicNotesPlugin
-import TemplaterPlugin
+import PluginCatalog
 import CoreRenderers
 import VaultKit
 import MKSearchKit
-import BacklinksPlugin
-import OutlinePlugin
-import CalendarPlugin
 
 /// Saves every note before ⌘Q — the scene-phase flush alone doesn't wait for an
 /// autosave still in flight, and can't stop the quit when a save fails.
@@ -144,8 +139,6 @@ struct HanjiApp: App {
                     h.renderers.register(DataviewRenderer(query: { [weak appState] parsed in
                         (try? appState?.searchIndex?.dataview(parsed)) ?? []
                     }))
-                    let plugins: [any Plugin] = [WordCountPlugin(), PeriodicNotesPlugin(), TemplaterPlugin(), OutlinePlugin(), BacklinksPlugin(), CalendarPlugin()]
-                    pluginManager.activate(plugins, host: h)
                     // First-party shell command: keyboard-driven move via the folder palette.
                     h.commands.register(Command(id: "tab.togglePin", title: "Pin or unpin this tab",
                                                 isAvailable: { [weak appState] in appState?.activeTabID != nil }) { [weak appState] in
@@ -167,6 +160,9 @@ struct HanjiApp: App {
                     h.commands.register(Command(id: "history.others", title: "Changes by other apps\u{2026}") { [weak uiState] in
                         uiState?.history = .others
                     })
+
+                    // Reserve built-in IDs before enabling third-party contributions.
+                    pluginManager.activate(PluginCatalog.makePlugins(), host: h)
 
                     // Test/E2E hook: open the sidebar in search mode (screenshot runs).
                     if ProcessInfo.processInfo.environment["HANJI_SIDEBAR"] == "search" {

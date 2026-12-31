@@ -35,7 +35,7 @@ final class EditorHarness {
     /// Times ↑ on the first line asked to leave the body (for the title).
     var leftTop = 0
 
-    init?(_ initial: String, cursorOffset initialOffset: Int? = nil, lineHeight: CGFloat = 1.3,
+    init?(_ initial: String, cursorOffset initialOffset: Int? = nil, lineHeight: CGFloat = 1.6,
           maxLineWidth: CGFloat? = nil, width: CGFloat = 800, linkTargets: [String] = [],
           isReading: Bool = false, notePreview: ((String) -> NotePreview?)? = nil,
           isLive: Bool = true, startCaret: Int? = nil, startTopLine: Int? = nil, startTopDelta: CGFloat = 0) {
@@ -484,7 +484,7 @@ func editorAppearanceChecks() {
     wide.window.setContentSize(NSSize(width: 1000, height: 600)); wide.pump(0.3)
     expect(abs(tv.textContainerOrigin.x - (tv.bounds.width - 700) / 2) <= 12, "and stays centred when the window resizes")
     wide.maxLineWidth = nil; wide.rebuild()
-    expect(tv.textContainerOrigin.x < 40, "turned off, the text uses the full width again (\(Int(tv.textContainerOrigin.x))pt)")
+    expect(abs(tv.textContainerOrigin.x - 40) < 1, "turned off, the text uses the full width again (\(Int(tv.textContainerOrigin.x))pt)")
 }
 
 /// Settings ▸ Appearance fonts: the text font reaches body, headings, emphasis
@@ -518,7 +518,7 @@ func editorFontChecks() {
     expectEqual((h.textView.typingAttributes[.font] as? NSFont)?.familyName, "Georgia", "a new line is typed in it")
     expectEqual(font("let x")?.familyName, "Menlo", "code blocks use the chosen code font")
     expectEqual(font("snippet")?.familyName, "Menlo", "so does inline code")
-    expectEqual(font("Body")?.pointSize, 15, "the font size setting still applies")
+    expectEqual(font("Body")?.pointSize, 16, "the font size setting still applies")
 
     h.textFont = EditorFonts.systemSerif; h.rebuild()
     expect(font("Body")?.fontName.contains("NewYork") ?? false,
@@ -871,4 +871,32 @@ func editorListRenumberChecks() {
     p.caret(at: (p.text as NSString).length)
     p.type("\nr")
     expectEqual(p.text, "1. a\n2. b\n3. c\n4. q\n5. r", "Return after a pasted 2. counts on from the list")
+}
+
+func editorListWorkflowChecks() {
+    func check(_ initial: String, _ selection: NSRange, _ key: String, _ expected: String, _ name: String) {
+        guard let h = EditorHarness(initial) else { expect(false, "editor found"); return }
+        defer { h.close() }
+        h.textView.setSelectedRange(selection)
+        h.key(key, key == "\r" ? 36 : 48); h.pump()
+        expectEqual(h.text, expected, name)
+        if selection.length > 0 && initial != expected && h.text == expected {
+            h.key("\u{19}", 48, .shift); h.pump()
+            expectEqual(h.text, initial, "Shift-Tab restores selected siblings")
+            h.textView.undoManager?.undo(); h.pump()
+            expectEqual(h.text, expected, "one undo reverses the whole outdent")
+        }
+    }
+    check("1. AB\n2. C", NSRange(location: 4, length: 0), "\r", "1. A\n2. B\n3. C", "split and renumber")
+    check("1. A\n\t1. B\n\t2. ", NSRange(location: 15, length: 0), "\r", "1. A\n\t1. B\n2. ", "resume parent")
+    check("1. A\n2. B\n3. C\n4. D", NSRange(location: 5, length: 10), "\t",
+          "1. A\n\t1. B\n\t2. C\n2. D", "nest two siblings, excluding next line")
+    check("1. 가", NSRange(location: 4, length: 0), "\r", "1. 가\n2. ", "continue Korean list")
+    check("1. 가\n2. ", NSRange(location: 8, length: 0), "\r", "1. 가\n", "exit top level")
+    check("9) 가🙂나\n10) 다", NSRange(location: 6, length: 0), "\r",
+          "9) 가🙂\n10) 나\n11) 다", "split after emoji across digit boundary")
+    check("1. A\nplain", NSRange(location: 0, length: 10), "\t",
+          "1. A\nplain", "mixed selection never loses text")
+    check("9. A\n10. B\n11. C", NSRange(location: 9, length: 7), "\t",
+          "9. A\n\t1. B\n\t2. C", "partial selection tracks shrinking numbers")
 }

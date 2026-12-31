@@ -38,9 +38,12 @@ func pinChecks() {
 
     // The vault remembers its tabs, in order, the pinned ones still pinned.
     open("Notes/D.md")
+    s.toggleFavorite("A.md")
+    expectEqual(s.recentNotes.first, "Notes/D.md", "recent notes track the last opened file")
     s.togglePin(tab("D.md")!.id)
     s.togglePin(tab("A.md")!.id)
     s.openVault(at: other)
+    expect(s.favoriteNotes.isEmpty && s.recentNotes.isEmpty, "shortcuts belong to one vault")
     expect(s.tabs.isEmpty, "another vault starts without them")
     s.openVault(at: vault)
     expectEqual(s.tabs.map(\.file.name), ["A.md", "C.md", "D.md"], "reopening the vault restores its tabs, in order")
@@ -51,12 +54,15 @@ func pinChecks() {
     _ = try? s.rename(vault.appendingPathComponent("A.md"), to: "Renamed")
     s.openVault(at: other); s.openVault(at: vault)
     expectEqual(s.tabs.map(\.file.name), ["Renamed.md", "C.md", "D.md"], "a rename carries the tab along")
+    expectEqual(s.favoriteNotes, ["Renamed.md"], "favorite follows rename and relaunch")
+    expect(s.recentNotes.contains("Renamed.md") && !s.recentNotes.contains("A.md"), "recents follow rename")
     expect(s.tabs.first?.isPinned == true, "and its pin")
 
     // One deleted from Hanji is dropped from the pins.
     s.delete(vault.appendingPathComponent("Renamed.md"))
     s.openVault(at: other); s.openVault(at: vault)
     expectEqual(s.tabs.map(\.file.name), ["C.md", "D.md"], "a deleted note is no longer restored")
+    expect(s.favoriteNotes.isEmpty && !s.recentNotes.contains("Renamed.md"), "trash removes stale shortcuts")
     if case .trashed(_, let trashed)? = s.fileOperations.last { try? fm.removeItem(at: trashed) }
 
     // The pin travels with the tab to the other pane.

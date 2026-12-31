@@ -40,7 +40,7 @@ struct NoteCardView: View {
         .overlay(alignment: .bottom) {
             if tall {
                 // Cut off, not squeezed: fade the last lines out.
-                LinearGradient(colors: [Color(nsColor: .textBackgroundColor).opacity(0), Color(nsColor: .textBackgroundColor)],
+                LinearGradient(colors: [Color(nsColor: EditorPalette.paper).opacity(0), Color(nsColor: EditorPalette.paper)],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 40)
             }

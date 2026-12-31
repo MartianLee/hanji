@@ -46,8 +46,12 @@ public enum WebLinks {
 
     private static func isWebAddress(_ s: [UInt16], at start: Int) -> Bool {
         schemes.contains { scheme in
-            start + scheme.count < s.count
-                && zip(scheme, s[start...]).allSatisfy { $0 == ($1 >= 65 && $1 <= 90 ? $1 + 32 : $1) }
+            guard start + scheme.count < s.count else { return false }
+            for (expected, unit) in zip(scheme, s[start...]) {
+                let lower: UInt16 = unit >= 65 && unit <= 90 ? unit + 32 : unit
+                if lower != expected { return false }
+            }
+            return true
         }
     }
 

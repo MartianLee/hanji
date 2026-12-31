@@ -8,7 +8,56 @@ import MarkdownCore
 public final class AppState: ObservableObject {
     @Published public var vaultRoot: URL?
     @Published public var files: [MarkdownFile] = []
-    @Published public var selectedFile: MarkdownFile?
+    @Published public var selectedFile: MarkdownFile? {
+        didSet {
+            guard let file = selectedFile, file.url != oldValue?.url else { return }
+            let path = relativePath(of: file.url)
+            recentNotes = [path] + recentNotes.filter { $0 != path }.prefix(9)
+            persistShortcuts()
+        }
+    }
+    @Published public private(set) var favoriteNotes: [String] = []
+    @Published public private(set) var recentNotes: [String] = []
+
+    public func toggleFavorite(_ path: String) {
+        if favoriteNotes.contains(path) { favoriteNotes.removeAll { $0 == path } }
+        else { favoriteNotes.append(path) }
+        persistShortcuts()
+    }
+
+    public func openShortcut(_ path: String) {
+        guard let file = files.first(where: { relativePath(of: $0.url) == path }) else {
+            removeShortcuts(at: path)
+            notice = Notice(title: "Note unavailable", message: "Removed the missing shortcut for " + path)
+            return
+        }
+        open(file)
+    }
+
+    private func removeShortcuts(at path: String) {
+        favoriteNotes.removeAll { $0 == path || $0.hasPrefix(path + "/") }
+        recentNotes.removeAll { $0 == path || $0.hasPrefix(path + "/") }
+        persistShortcuts()
+    }
+
+    private func persistShortcuts() {
+        guard let root = vaultRoot else { return }
+        defaults.set([favoriteNotes, recentNotes], forKey: Self.workspaceKey(root) + ".shortcuts")
+    }
+
+    private func moveShortcuts(from old: URL, to new: URL) {
+        let source = relativePath(of: old), destination = relativePath(of: new)
+        func updated(_ paths: [String]) -> [String] {
+            var seen = Set<String>()
+            return paths.map { path in
+                path == source || path.hasPrefix(source + "/")
+                    ? destination + String(path.dropFirst(source.count)) : path
+            }.filter { seen.insert($0).inserted }
+        }
+        favoriteNotes = updated(favoriteNotes)
+        recentNotes = updated(recentNotes)
+        persistShortcuts()
+    }
     // The open note's working fields. They mirror its NoteBuffer — shared with
     // any other tab on the same note — and write straight through to it.
     @Published public var activeText: String = "" {
@@ -66,7 +115,7 @@ public final class AppState: ObservableObject {
     }
 
     /// Editor base font size (Settings ▸ Appearance ▸ Font size); persisted.
-    @Published public var fontSize: Double = 15 {
+    @Published public var fontSize: Double = AppState.defaultFontSize {
         didSet { defaults.set(fontSize, forKey: Self.fontSizeKey) }
     }
     /// Light, dark, or whatever the system uses (Settings ▸ Appearance ▸ Theme).
@@ -77,11 +126,12 @@ public final class AppState: ObservableObject {
     @Published public var lineHeight: Double = AppState.defaultLineHeight {
         didSet { defaults.set(lineHeight, forKey: Self.lineHeightKey) }
     }
-    public static let defaultLineHeight = 1.3
+    public static let defaultFontSize = 16.0
+    public static let defaultLineHeight = 1.6
     public static let lineHeightRange = 1.2...1.8
     /// Keep the text in a centred column (Settings ▸ Appearance), like Obsidian's
     /// "Readable line length"; off shows today's full width.
-    @Published public var readableLineLength = false {
+    @Published public var readableLineLength = true {
         didSet { defaults.set(readableLineLength, forKey: Self.readableKey) }
     }
     /// Editor fonts (Settings ▸ Appearance), as `EditorFonts` choices: "" is the
@@ -159,7 +209,7 @@ public final class AppState: ObservableObject {
         if let raw = defaults.string(forKey: Self.themeKey), let t = AppearanceTheme(rawValue: raw) { theme = t }
         let storedLineHeight = defaults.double(forKey: Self.lineHeightKey)
         if Self.lineHeightRange.contains(storedLineHeight) { lineHeight = storedLineHeight }
-        readableLineLength = defaults.bool(forKey: Self.readableKey)
+        readableLineLength = defaults.object(forKey: Self.readableKey) as? Bool ?? true
         textFont = defaults.string(forKey: Self.textFontKey) ?? ""
         codeFont = defaults.string(forKey: Self.codeFontKey) ?? ""
         activePaneID = panes.first?.id
@@ -194,6 +244,9 @@ public final class AppState: ObservableObject {
         let v = Vault(root: root, fileManager: fm)
         vault = v
         vaultRoot = root
+        let shortcuts = defaults.array(forKey: Self.workspaceKey(root) + ".shortcuts") as? [[String]]
+        favoriteNotes = shortcuts?.first ?? []
+        recentNotes = shortcuts?.dropFirst().first ?? []
         listingsMade += 1
         files = (try? v.markdownFiles()) ?? []
         tree = (try? v.tree(sort: treeSort)) ?? []
@@ -641,6 +694,7 @@ public final class AppState: ObservableObject {
     /// After a rename or move of `old` (a note, or a folder of them), point every
     /// tab's history at the new place.
     private func retargetHistory(from old: URL, to new: URL) {
+        moveShortcuts(from: old, to: new)
         history?.move(from: relativePath(of: old), to: relativePath(of: new))
         let base = old.resolvingSymlinksInPath().path
         func moved(_ entry: NavigationEntry) -> NavigationEntry {
@@ -1333,6 +1387,7 @@ public final class AppState: ObservableObject {
                 undoFailed(op, "Hanji left \u{201C}\(to.lastPathComponent)\u{201D} and the links to it as they are. \(why)")
                 break
             }
+            moveShortcuts(from: to, to: from)
             history?.move(from: relativePath(of: to), to: relativePath(of: from))
             retarget(followers, to: from)
             restore(restored, after: "the rename")
@@ -1627,6 +1682,7 @@ public final class AppState: ObservableObject {
             }
         }
         if let trashed = try? v.delete(url) {
+            removeShortcuts(at: relativePath(of: url))
             record(.trashed(original: url, trashed: trashed))
             for f in followers { removeTab(f.tabID, in: f.pane) }
             for pane in Array(panes) { closePaneIfEmpty(pane) }

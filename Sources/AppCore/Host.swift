@@ -8,19 +8,45 @@ import VaultKit
 import MarkdownCore
 
 /// Concrete host wiring AppState + PluginManager to the SDK surfaces.
-public final class Host: PluginHost, UIRegistry, EditorContext, CommandRegistry, WorkspaceActions, MetadataQuerying, ServiceRegistry {
-    private let appState: AppState
-    private let pluginManager: PluginManager
+public final class Host: PluginHost, RendererRegistry, UIRegistry, EditorContext, CommandRegistry, WorkspaceActions, MetadataQuerying, ServiceRegistry {
+    let appState: AppState
+    // The root host owns its manager. Plugin hosts are owned by the manager
+    // and only reference it weakly, so disabling a plugin breaks that path.
+    private let rootManager: PluginManager?
+    private weak var manager: PluginManager?
+    let session: PluginManager.Session?
+    private var registrar: PluginManager? { session?.active == false ? nil : manager }
 
     public init(appState: AppState, pluginManager: PluginManager) {
         self.appState = appState
-        self.pluginManager = pluginManager
+        rootManager = pluginManager
+        manager = pluginManager
+        session = nil
+    }
+
+    init(appState: AppState, owner: PluginManager) {
+        self.appState = appState
+        rootManager = nil
+        manager = owner
+        session = PluginManager.Session()
+    }
+
+    func removeRenderers() {
+        if let session { appState.rendererRegistry.remove(session.languages) }
+    }
+
+    public func register(_ renderer: CodeBlockRenderer) {
+        registrar?.register(renderer, in: appState.rendererRegistry, session: session)
+    }
+
+    public func renderer(for language: String) -> CodeBlockRenderer? {
+        appState.rendererRegistry.renderer(for: language)
     }
 
     // PluginHost
     public var ui: UIRegistry { self }
     public var editor: EditorContext { self }
-    public var renderers: RendererRegistry { appState.rendererRegistry }
+    public var renderers: RendererRegistry { self }
     public var commands: CommandRegistry { self }
     public var workspace: WorkspaceActions { self }
     public var query: MetadataQuerying { self }
@@ -28,22 +54,22 @@ public final class Host: PluginHost, UIRegistry, EditorContext, CommandRegistry,
 
     // UIRegistry
     public func addSidebarView(id: String, title: String, _ make: @escaping () -> AnyView) {
-        pluginManager.addSidebar(SidebarContribution(id: id, title: title, makeView: make))
+        registrar?.addSidebar(SidebarContribution(id: id, title: title, makeView: make), session: session)
     }
 
     public func addStatusItem(id: String, _ make: @escaping () -> AnyView) {
-        pluginManager.addStatusItem(StatusItem(id: id, makeView: make))
+        registrar?.addStatusItem(StatusItem(id: id, makeView: make), session: session)
     }
 
     public func addSettingsView(id: String, title: String, _ make: @escaping () -> AnyView) {
-        pluginManager.addSettingsPane(SettingsPane(id: id, title: title, makeView: make))
+        registrar?.addSettingsPane(SettingsPane(id: id, title: title, makeView: make), session: session)
     }
 
     // ServiceRegistry
-    public var dailyNotes: DailyNotesService? { pluginManager.dailyNotes }
-    public func provideDailyNotes(_ service: DailyNotesService) { pluginManager.provideDailyNotes(service) }
+    public var dailyNotes: DailyNotesService? { manager?.dailyNotes }
+    public func provideDailyNotes(_ service: DailyNotesService) { registrar?.provideDailyNotes(service, session: session) }
     public var servicesDidChange: AnyPublisher<Void, Never> {
-        pluginManager.$dailyNotes.map { _ in () }.eraseToAnyPublisher()
+        manager?.$dailyNotes.map { _ in () }.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()
     }
 
     // EditorContext
@@ -63,7 +89,7 @@ public final class Host: PluginHost, UIRegistry, EditorContext, CommandRegistry,
     }
 
     // CommandRegistry
-    public func register(_ command: Command) { pluginManager.addCommand(command) }
+    public func register(_ command: Command) { registrar?.addCommand(command, session: session) }
 
     // WorkspaceActions
     public var vaultRoot: URL? { appState.vaultRoot }

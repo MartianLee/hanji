@@ -160,6 +160,7 @@ runChecks([
     ("EditorNestedFence", editorNestedFenceChecks),
     ("EditorCodeIndent", editorCodeIndentChecks),   // slow
     ("EditorListRenumber", editorListRenumberChecks),
+    ("EditorListWorkflow", editorListWorkflowChecks),
     ("EditorItemLineStart", editorItemLineStartChecks),
     ("EditorLeaveTop", editorLeaveTopChecks),
     ("EditorOrderedAlign", editorOrderedAlignChecks),
@@ -221,6 +222,9 @@ runChecks([
     ("MetadataQuerying", metadataQueryingChecks),
     ("BacklinksPlugin", backlinksPluginChecks),
     ("PluginToggle", pluginToggleChecks),
+    ("PluginLifecycle", pluginLifecycleChecks),
+    ("PluginCatalog", pluginCatalogChecks),
+    ("StarterPlugin", starterPluginChecks),
     ("CalendarGrid", calendarGridChecks),
     ("CalendarPlugin", calendarPluginChecks),
     ("MermaidPage", mermaidPageChecks),

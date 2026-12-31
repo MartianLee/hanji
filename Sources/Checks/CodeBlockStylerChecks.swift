@@ -19,6 +19,7 @@ func codeBlockStylerChecks() {
     // Body rhythm: the full text carries the roomier line height + paragraph gap.
     let p = storage.attributes(at: 4, effectiveRange: nil)[.paragraphStyle] as? NSParagraphStyle
     expect(p != nil && abs(p!.lineHeightMultiple - 1.2) < 0.01, "code block uses its own line height")
+    expect(p?.firstLineHeadIndent == 16 && p?.headIndent == 16 && p?.tailIndent == -16, "code has matching horizontal padding")
 }
 
 func codeHighlightStylerChecks() {
@@ -32,7 +33,7 @@ func codeHighlightStylerChecks() {
     // foreground color (keyword color) and stay monospaced.
     let attrs = storage.attributes(at: 9, effectiveRange: nil)
     let color = attrs[.foregroundColor] as? NSColor
-    expect(color != nil && color != NSColor.textColor, "keyword got a syntax color")
+    expect(color != nil && color != EditorPalette.ink, "keyword got a syntax color")
     let font = attrs[.font] as? NSFont
     expect(font?.isFixedPitch == true, "code stays monospaced under highlighting")
 }

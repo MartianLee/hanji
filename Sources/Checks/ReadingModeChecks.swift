@@ -264,7 +264,7 @@ func editorCheckboxScrollChecks() {
 
 /// Reading mode hides a code block's fence lines (```lang and ```), keeping
 /// their height, so the slab reads as padding and switching modes doesn't move
-/// anything below the block (#19). Editing still shows them.
+/// anything below the block (#19). Editing the block reveals them.
 func editorReadingFenceChecks() {
     let note = "Intro\n\n```swift\nlet x = 1\n```\n\nAfter the block"
     let ns = note as NSString
@@ -284,6 +284,14 @@ func editorReadingFenceChecks() {
         return tv.convert(window.convertFromScreen(screen), from: nil).minY
     }
     h.pump(0.3)
+    h.caret(at: 0)
+    expect(clear(open) && clear(close), "inactive fences are hidden")
+    func copyButton() -> NSButton? {
+        tv.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Copy code" }
+    }
+    expect(copyButton()?.title.hasPrefix("swift") == true, "inactive block shows language and copy action")
+    h.caret(at: code)
+    expect(copyButton() == nil, "editing the block frees the fence line")
     expect(!clear(open + 3) && !clear(close), "editing: the fences show")
     let afterEditing = top("After the block")
 

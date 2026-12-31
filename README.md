@@ -68,7 +68,9 @@ To reproduce the tables:
 - **`#tags`** drawn as pills (`#일기`, nested `#project/hanji`); click one to
   list the notes that carry it. Tags in code aren't tags.
 - Bullet, task, and **numbered** lists continue on Return (numbers increment);
-  Return on an empty item leaves the list, and Tab / ⇧Tab nests and un-nests it.
+  Return within the text splits the item. On an empty item, Return moves up
+  one level or exits the outermost list. Tab / ⇧Tab nests or un-nests the
+  current item or selected list rows together, renumbering siblings.
 - Fenced code blocks render as a full-width slab with **syntax highlighting**
   (Swift, JS/TS, Python, JSON, shell + a C-like fallback). A block nested in a
   list item (the `    ```swift` under `- ` that GitHub READMEs use) is code
@@ -132,6 +134,8 @@ To reproduce the tables:
 - Settings: editor font size, recent vaults, and **live plugin toggles**.
 
 **Plugins / SDK (compile-time, Swift)**
+- [Developer starter kit](docs/plugin-review.md) with a module generator,
+  a working command and sidebar, and lifecycle checks for every catalog plugin.
 - First-party: **Journal** (daily → yearly notes, previous/next, settings
   tab), **Templates**, **Backlinks**, **Outline**, **Calendar**, Word Count — all built on
   the same `ExtensionSDK` third parties would use, and each can be switched off

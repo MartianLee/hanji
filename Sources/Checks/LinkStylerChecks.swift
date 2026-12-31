@@ -12,5 +12,5 @@ func linkStylerChecks() {
     // 'd' of "docs" is at offset 5 -> link content, underlined link color
     let attrs = storage.attributes(at: 5, effectiveRange: nil)
     expect(attrs[.underlineStyle] != nil, "link content is underlined")
-    expect((attrs[.foregroundColor] as? NSColor) == NSColor.linkColor, "link content uses link color")
+    expect((attrs[.foregroundColor] as? NSColor) == EditorPalette.accent, "link content uses link color")
 }

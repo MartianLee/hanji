@@ -1,4 +1,5 @@
 import SwiftUI
+import EditorEngine
 import AppCore
 import MarkdownCore
 import MKSearchKit
@@ -53,7 +54,7 @@ struct SearchPanelView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(.bar)
+            .background(Color(nsColor: EditorPalette.sidebar))
 
             if uiState.replaceVisible {
                 Divider()
@@ -86,7 +87,7 @@ struct SearchPanelView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .background(Color(nsColor: EditorPalette.sidebar))
             }
             Divider()
 

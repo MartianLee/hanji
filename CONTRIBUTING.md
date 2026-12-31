@@ -70,13 +70,18 @@ Plugins        → ExtensionSDK   (+ pure libs like TemplateKit) — never AppCo
 
 ## Plugins (compile-time model)
 
-Plugins implement the `Plugin` protocol in `ExtensionSDK` and depend **only** on
-`ExtensionSDK` (plus pure libs). They are **compiled into the app**: add your
-target to `Package.swift`, then register an instance in the `plugins` array in
-`Sources/HanjiApp/HanjiApp.swift`. There is no dynamic/community plugin
-loader yet (it's on the roadmap) — to ship a plugin today, contribute it or fork.
-See `BacklinksPlugin`/`CalendarPlugin` for end-to-end examples (sidebar panel +
-the `MetadataQuerying` SDK surface).
+Start with the [plugin starter kit](docs/plugin-review.md). Plugins implement
+the public `Plugin` protocol and depend on `ExtensionSDK` plus pure libraries.
+The generator creates a SwiftPM target and registers it in the shared
+`PluginCatalog` used by Hanji and Checks.
+
+```sh
+python3 Scripts/new-plugin.py ReadingTimePlugin org.example.reading-time
+swift run Checks PluginCatalog
+```
+
+Plugins are compiled into the app. Submit the module, manifest and catalog
+edits together. Use Settings → Plugins to verify enable, disable and re-enable.
 
 ## Commits & PRs
 

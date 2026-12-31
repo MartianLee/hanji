@@ -16,7 +16,7 @@ struct TableWidgetView: View {
         let widths = columnWidths()
         VStack(alignment: .leading, spacing: 0) {
             row(table.header, widths: widths, bold: true)
-                .background(Color(nsColor: .quaternaryLabelColor).opacity(0.5))
+                .background(Color(nsColor: EditorPalette.code).opacity(0.5))
             ForEach(table.rows.indices, id: \.self) { r in
                 Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
                 row(table.rows[r], widths: widths, bold: false)
@@ -28,7 +28,7 @@ struct TableWidgetView: View {
         .padding(.vertical, 6)
         .frame(width: width, alignment: .leading)
         // Opaque, so the reserved (hidden) source never shows through.
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Color(nsColor: EditorPalette.paper))
     }
 
     private func row(_ cells: [String], widths: [CGFloat], bold: Bool) -> some View {
@@ -76,19 +76,19 @@ struct TableWidgetView: View {
         for run in TableParser.runs(markdown) {
             var piece = AttributedString(run.text)
             piece.font = Font(font(for: run.style, bold: bold) as CTFont)
-            piece.foregroundColor = Color(nsColor: .textColor)
-            if run.style.contains(.code) { piece.backgroundColor = Color(nsColor: .quaternaryLabelColor) }
+            piece.foregroundColor = Color(nsColor: EditorPalette.ink)
+            if run.style.contains(.code) { piece.backgroundColor = Color(nsColor: EditorPalette.code) }
             if run.style.contains(.link) {
-                piece.foregroundColor = Color(nsColor: .linkColor)
+                piece.foregroundColor = Color(nsColor: EditorPalette.accent)
                 piece.underlineStyle = .single
             }
             if run.style.contains(.tag) {
-                piece.foregroundColor = Color(nsColor: .controlAccentColor)
+                piece.foregroundColor = Color(nsColor: EditorPalette.accent)
                 piece.backgroundColor = Color(nsColor: NSColor.controlAccentColor.withAlphaComponent(0.14))
             }
             if run.style.contains(.strike) {
                 piece.strikethroughStyle = .single
-                piece.foregroundColor = Color(nsColor: .secondaryLabelColor)
+                piece.foregroundColor = Color(nsColor: EditorPalette.secondary)
             }
             if run.style.contains(.highlight) { piece.backgroundColor = Color(nsColor: LivePreviewStyler.highlightColor) }
             out += piece

@@ -32,13 +32,19 @@ let package = Package(
         .target(name: "BacklinksPlugin", dependencies: ["ExtensionSDK"]),
         .target(name: "OutlinePlugin", dependencies: ["ExtensionSDK", "MarkdownCore"]),
         .target(name: "CalendarPlugin", dependencies: ["ExtensionSDK"]),
+        .target(name: "StarterPlugin", dependencies: ["ExtensionSDK"]),
+        // New plugin targets
+        .target(name: "PluginCatalog", dependencies: [
+            "ExtensionSDK", "WordCountPlugin", "PeriodicNotesPlugin", "TemplaterPlugin",
+            "OutlinePlugin", "BacklinksPlugin", "CalendarPlugin",
+            // New plugin dependencies
+        ]),
         .executableTarget(name: "HanjiApp", dependencies: [
-            "AppCore", "EditorEngine", "ExtensionSDK", "WordCountPlugin", "CoreRenderers",
-            "VaultKit", "MarkdownCore", "TemplateKit", "PeriodicNotesPlugin", "TemplaterPlugin",
-            "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin"
+            "AppCore", "EditorEngine", "ExtensionSDK", "CoreRenderers", "PluginCatalog",
+            "VaultKit", "MarkdownCore", "TemplateKit", "MKSearchKit"
         ]),
         .target(name: "AgentTools", dependencies: ["MarkdownCore", "VaultKit", "MKSearchKit"]),
         .executableTarget(name: "HanjiCLI", dependencies: ["AgentTools"]),
-        .executableTarget(name: "Checks", dependencies: ["AgentTools", "MarkdownCore", "VaultKit", "AppCore", "ExtensionSDK", "WordCountPlugin", "EditorEngine", "TemplateKit", "PeriodicNotesPlugin", "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin", "CoreRenderers", "TemplaterPlugin"]),
+        .executableTarget(name: "Checks", dependencies: ["PluginCatalog", "StarterPlugin", "AgentTools", "MarkdownCore", "VaultKit", "AppCore", "ExtensionSDK", "WordCountPlugin", "EditorEngine", "TemplateKit", "PeriodicNotesPlugin", "MKSearchKit", "BacklinksPlugin", "CalendarPlugin", "OutlinePlugin", "CoreRenderers", "TemplaterPlugin"]),
     ]
 )

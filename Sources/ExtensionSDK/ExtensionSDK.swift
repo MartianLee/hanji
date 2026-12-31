@@ -59,7 +59,9 @@ public protocol EditorContext {
     var focusOffset: AnyPublisher<Int, Never> { get }
 }
 
-/// Capabilities handed to a plugin at activation (M0 subset of PluginHost).
+/// Each activation receives a distinct host. Register on the main thread.
+/// Registrations made after deactivation through an old host are ignored.
+/// IDs are unique per surface. The first active registration wins.
 public protocol PluginHost: AnyObject {
     var ui: UIRegistry { get }
     var editor: EditorContext { get }
@@ -76,7 +78,8 @@ public protocol CodeBlockRenderer {
     func makeView(source: String) -> AnyView
 }
 
-/// Where plugins register code-block renderers (keyed by language).
+/// Language keys are case-insensitive. Disabling the provider unregisters
+/// its renderer and refreshes the editor's rendered blocks.
 public protocol RendererRegistry: AnyObject {
     func register(_ renderer: CodeBlockRenderer)
     func renderer(for language: String) -> CodeBlockRenderer?
@@ -89,7 +92,8 @@ public protocol Plugin {
     static var displayName: String { get }
     init()
     func activate(host: PluginHost)
-    /// Called when the user toggles the plugin off (release resources here).
+    /// Called after the session closes. Cancel subscriptions and timers here.
+    /// The same instance may be activated again with a fresh host.
     func deactivate()
 }
 
@@ -192,6 +196,7 @@ public protocol DailyNotesService: AnyObject {
 /// plugin is switched off, so consumers must look it up each time they need it.
 public protocol ServiceRegistry: AnyObject {
     var dailyNotes: DailyNotesService? { get }
+    /// The first active provider wins. A rejected provider must register again.
     func provideDailyNotes(_ service: DailyNotesService)
     /// Fires when a service appears or goes away.
     var servicesDidChange: AnyPublisher<Void, Never> { get }

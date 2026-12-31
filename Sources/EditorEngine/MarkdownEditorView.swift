@@ -10,11 +10,14 @@ final class ClickableTextView: NSTextView {
     var maxLineWidth: CGFloat? { didSet { if oldValue != maxLineWidth { updateColumn() } } }
     /// Called when the column moves (resize, width change): overlays follow it.
     var onColumnChange: (() -> Void)?
-    static let sideInset: CGFloat = 24
+    static let sideInset = EditorPalette.margin
 
     override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = bounds.width
+        let oldInset = textContainerInset.width
         super.setFrameSize(newSize)
         updateColumn()
+        if oldWidth != bounds.width && oldInset == textContainerInset.width { onColumnChange?() }
     }
 
     private func updateColumn() {
@@ -189,19 +192,14 @@ final class ClickableTextView: NSTextView {
                                    : NSRange(location: text, length: 0))
     }
 
-    /// Return inside a list continues it: the next line opens with the same marker,
-    /// numbers incremented. Return on an *empty* item drops the marker instead of
-    /// adding another one, which is how you leave a list. Everything goes through
-    /// insertText, so each step stays a normal undoable edit.
+    /// Split at the caret. An empty nested item resumes its parent list.
     override func insertNewline(_ sender: Any?) {
         if let indent = codeIndent() {
             insertText("\n" + indent, replacementRange: selectedRange())
             return
         }
-        guard let line = listLine(),
-              // Only continue from the end of the item's own text; a mid-line
-              // Return splits the line as usual.
-              selectedRange().location == line.range.location + line.range.length
+        guard let line = listLine(), let start = ListContinuation.contentStart(of: line.text),
+              selectedRange().location >= line.range.location + start
         else { return super.insertNewline(sender) }
         switch ListContinuation.action(for: line.text) {
         case .none:
@@ -210,6 +208,7 @@ final class ClickableTextView: NSTextView {
             insertText("\n" + marker, replacementRange: selectedRange())
             renumberList()
         case .end(let markerLength):
+            if ListIndent.outdent(for: line.text) != nil { return insertBacktab(sender) }
             insertText("", replacementRange: NSRange(location: line.range.location, length: markerLength))
         }
     }
@@ -235,6 +234,7 @@ final class ClickableTextView: NSTextView {
     /// list it stays an ordinary Tab. The caret keeps its place in the text, so
     /// indenting from mid-word doesn't move you.
     override func insertTab(_ sender: Any?) {
+        if shiftSelectedList(outdent: false) { return }
         guard let line = listLine(), let unit = ListIndent.indent(for: line.text) else {
             return super.insertTab(sender)
         }
@@ -246,6 +246,7 @@ final class ClickableTextView: NSTextView {
 
     /// Shift-Tab pulls the item back out one level.
     override func insertBacktab(_ sender: Any?) {
+        if shiftSelectedList(outdent: true) { return }
         guard let line = listLine() else { return super.insertBacktab(sender) }
         // Already outermost: swallow it. Handing Shift-Tab back to NSTextView would
         // move focus to the previous key view, i.e. out of the editor entirely —
@@ -257,28 +258,67 @@ final class ClickableTextView: NSTextView {
         renumberList(moved: line.range.location)
     }
 
+    /// Move selected list rows as a block. A selection ending at column zero
+    /// excludes the next row. Keep whole rows selected for repeated Tab keys.
+    private func shiftSelectedList(outdent: Bool) -> Bool {
+        let selection = selectedRange()
+        guard selection.length > 0, let storage = textStorage else { return false }
+        let ns = storage.string as NSString
+        let block = ns.lineRange(for: selection)
+        var rows: [String] = []
+        var offset = block.location
+        var hasItem = false
+        var allItems = true
+        while offset < NSMaxRange(block) {
+            let range = ns.lineRange(for: NSRange(location: offset, length: 0))
+            let row = ns.substring(with: range)
+            if isInsideCodeBlock?(offset) != true && ListIndent.isListItem(row) {
+                hasItem = true
+                if outdent {
+                    guard let count = ListIndent.outdent(for: row) else { return true }
+                    rows.append((row as NSString).substring(from: count))
+                } else {
+                    rows.append(ListIndent.unit + row)
+                }
+            } else {
+                allItems = false
+            }
+            offset = NSMaxRange(range)
+        }
+        guard hasItem else { return false }
+        // Never replace a mixed selection containing list content with a tab.
+        guard allItems else { return true }
+        let replacement = rows.joined()
+        insertText(replacement, replacementRange: block)
+        setSelectedRange(NSRange(location: block.location, length: replacement.utf16.count))
+        renumberList(moved: block.location)
+        return true
+    }
+
     /// Make the ordered list around the caret count in order again after Return,
     /// Tab or Shift-Tab reshuffled it (`moved` is the line Tab/Shift-Tab moved).
     /// The new numbers go in as one replacement, joined to the key's own edit so
     /// a single undo takes back both.
     private func renumberList(moved: Int? = nil) {
         guard let storage = textStorage else { return }
-        let caret = selectedRange().location
-        let edits = ListRenumber.edits(in: storage.string, around: caret, moved: moved,
+        let selection = selectedRange()
+        let edits = ListRenumber.edits(in: storage.string, around: selection.location, moved: moved,
                                        isCode: { [weak self] in self?.isInsideCodeBlock?($0) == true })
         guard let first = edits.first, let last = edits.last else { return }
         let span = NSRange(location: first.range.location, length: NSMaxRange(last.range) - first.range.location)
         let replacement = NSMutableString(string: (storage.string as NSString).substring(with: span))
-        var shift = 0
+        var updated = selection
         for e in edits.reversed() {
             replacement.replaceCharacters(in: NSRange(location: e.range.location - span.location, length: e.range.length),
                                           with: e.number)
-            if NSMaxRange(e.range) <= caret { shift += (e.number as NSString).length - e.range.length }
+            let delta = e.number.utf16.count - e.range.length
+            if NSMaxRange(e.range) <= selection.location { updated.location += delta }
+            else if NSMaxRange(e.range) <= NSMaxRange(selection) { updated.length += delta }
         }
         guard shouldChangeText(in: span, replacementString: replacement as String) else { return }
         storage.replaceCharacters(in: span, with: replacement as String)
         didChangeText()
-        setSelectedRange(NSRange(location: caret + shift, length: 0))
+        setSelectedRange(updated)
     }
 
     /// The caret's line when it is a list item that list editing owns — nil inside a
@@ -377,8 +417,7 @@ final class CodeBlockFragment: NSTextLayoutFragment {
         context.addPath(path)
         // Solid, appearance-aware code background: a dark slab so light text
         // reads in dark mode, a light slab so dark text reads in light mode.
-        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        context.setFillColor(isDark ? CGColor(gray: 0.17, alpha: 1.0) : CGColor(gray: 0.95, alpha: 1.0))
+        context.setFillColor(EditorPalette.code.cgColor)
         context.fillPath()
         context.restoreGState()
         super.draw(at: point, in: context)
@@ -430,7 +469,7 @@ final class MarkerFragment: NSTextLayoutFragment {
             let rect = CGRect(x: x + 1, y: midY - side / 2, width: side, height: side)
             let box = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
             if done {
-                context.setFillColor(NSColor.controlAccentColor.cgColor)
+                context.setFillColor(EditorPalette.accent.cgColor)
                 context.addPath(box); context.fillPath()
                 context.setStrokeColor(NSColor.white.cgColor)
                 context.setLineWidth(1.7); context.setLineCap(.round); context.setLineJoin(.round)
@@ -533,8 +572,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
 
     public init(text: Binding<String>, note: AnyObject? = nil,
                 diskRevision: Int = 0, beforeOthers: String? = nil, renderers: RendererRegistry? = nil, vaultRoot: URL? = nil,
-                cursorOffset: Binding<Int?> = .constant(nil), fontSize: CGFloat = 15,
-                lineHeight: CGFloat = 1.3, maxLineWidth: CGFloat? = nil,
+                cursorOffset: Binding<Int?> = .constant(nil), fontSize: CGFloat = 16,
+                lineHeight: CGFloat = 1.6, maxLineWidth: CGFloat? = nil,
                 textFont: String = "", codeFont: String = "",
                 linkTargets: (() -> [String])? = nil,
                 onOpenLink: ((String) -> Void)? = nil, onOpenURL: ((URL) -> Void)? = nil,
@@ -594,7 +633,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.font = LivePreviewStyler.baseFont
         textView.typingAttributes = LivePreviewStyler.typingAttributes
-        textView.textContainerInset = NSSize(width: ClickableTextView.sideInset, height: 20)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainerInset = NSSize(width: ClickableTextView.sideInset, height: 12)
         textView.maxLineWidth = maxLineWidth
         textView.onColumnChange = { [weak coordinator = context.coordinator] in coordinator?.columnDidMove() }
         textView.autoresizingMask = [.width]
@@ -615,8 +655,8 @@ public struct MarkdownEditorView: NSViewRepresentable {
         // Solid editor background so the inline title strip and the body read as
         // one continuous region (and the area below the text matches too).
         scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
-        textView.backgroundColor = .textBackgroundColor
+        scroll.backgroundColor = EditorPalette.paper
+        textView.backgroundColor = EditorPalette.paper
 
         context.coordinator.textView = textView
         context.coordinator.renderers = renderers
@@ -1202,7 +1242,11 @@ public struct MarkdownEditorView: NSViewRepresentable {
                                             body: (r.body.lowerBound - scope.location)..<(r.body.upperBound - scope.location),
                                             full: (r.full.lowerBound - scope.location)..<(r.full.upperBound - scope.location)) }
             LivePreviewStyler.highlightCode(inside, in: local)
-            if parent.isReading { hideFences(inside, in: local) }
+            hideFences(inside.filter { region in
+                let start = region.full.lowerBound + scope.location
+                let end = region.full.upperBound + scope.location
+                return !intersects(start..<end, caret)
+            }, in: local)
             hideMarkers(spans: spans, sel: sel, text: text, in: local, offset: scope.location)
             reapplyReservations(in: local, text: text, caret: caret, offset: scope.location)
             LivePreviewStyler.commit(local, to: storage, at: scope.location)
@@ -1353,7 +1397,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
-        /// Reading mode: a code block's fence lines (```lang and the closing ```)
+        /// Outside the edited block, a code block's fence lines (```lang and the closing ```)
         /// drawn invisible. Only the glyphs go — the lines keep their height, so
         /// the slab reads as padding around the code and switching modes doesn't
         /// move anything below the block. `regions` are relative to `storage`.
@@ -1608,6 +1652,7 @@ public struct MarkdownEditorView: NSViewRepresentable {
                 revealCaret = false
                 textView.scrollRangeToVisible(textView.selectedRange())
             }
+            updateCodeButtons()
             let origin = textView.textContainerOrigin
             for pl in placements {
                 guard let tr = textRange(pl.region, in: tcs) else { continue }
@@ -1682,11 +1727,11 @@ public struct MarkdownEditorView: NSViewRepresentable {
                 if intersects(line, caret) { continue }
                 let view = AnyView(
                     Rectangle()
-                        .fill(Color(nsColor: .separatorColor))
+                        .fill(Color(nsColor: EditorPalette.rule))
                         .frame(height: 1)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Color(nsColor: .textBackgroundColor))
+                        .background(Color(nsColor: EditorPalette.paper))
                 )
                 out.append(WidgetSpec(key: "hr", region: line, view: view))
             }
@@ -1782,7 +1827,68 @@ public struct MarkdownEditorView: NSViewRepresentable {
             return true
         }
 
+        // Only visible, closed source blocks need a control. Renderer plugins
+        // own their entire surface, including the first line.
+        private var codeButtons: [Int: NSButton] = [:]
+
+        private func updateCodeButtons() {
+            guard let tv = textView, let layout = tv.textLayoutManager,
+                  let content = layout.textContentManager else { return }
+            let origin = tv.textContainerOrigin
+            let right = tv.bounds.width - origin.x - 10
+            let caret = revealSelection.map { $0.location..<NSMaxRange($0) }
+            var live = Set<Int>()
+            let viewport = layout.textViewportLayoutController.viewportRange
+            let first = viewport.map { content.offset(from: content.documentRange.location, to: $0.location) } ?? 0
+            let last = viewport.map { content.offset(from: content.documentRange.location, to: $0.endLocation) } ?? Int.max
+            for region in tokenizer.codeBlockRegions {
+                let start = region.full.lowerBound
+                if start > last { break }
+                guard start >= first, !intersects(region.full, caret),
+                      renderers?.renderer(for: region.language) == nil,
+                      let location = content.location(content.documentRange.location, offsetBy: start),
+                      let fragment = layout.textLayoutFragment(for: location) else { continue }
+                let rect = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
+                guard rect.intersects(tv.visibleRect) else { continue }
+                live.insert(start)
+                let button = codeButtons[start] ?? NSButton(title: "", target: self, action: #selector(copyCode(_:)))
+                if button.superview == nil {
+                    button.tag = start
+                    button.isBordered = false
+                    button.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+                    button.contentTintColor = EditorPalette.secondary
+                    button.imagePosition = .imageRight
+                    button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
+                    button.toolTip = "Copy code"
+                    button.setAccessibilityLabel("Copy code")
+                    tv.addSubview(button)
+                    codeButtons[start] = button
+                }
+                button.title = String(region.language.prefix(20)) + " "
+                let width = min(button.fittingSize.width + 6, max(0, right - origin.x))
+                button.frame = CGRect(x: right - width, y: rect.minY, width: width, height: min(20, rect.height))
+            }
+            for (key, button) in codeButtons where !live.contains(key) {
+                button.removeFromSuperview()
+                codeButtons[key] = nil
+            }
+        }
+
+        @objc private func copyCode(_ sender: NSButton) {
+            guard let tv = textView, let region = CodeBlockParser.regions(in: tv.string)
+                .first(where: { $0.full.lowerBound == sender.tag }) else { return }
+            let code = region.bodyText(in: tv.string as NSString)
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(code, forType: .string) else { return }
+            sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak sender] in
+                sender?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
+            }
+        }
+
         private func clearOverlays() {
+            codeButtons.values.forEach { $0.removeFromSuperview() }
+            codeButtons.removeAll()
             overlays.values.forEach { $0.removeFromSuperview() }
             overlays.removeAll()
         }
@@ -1914,12 +2020,13 @@ public struct MarkdownEditorView: NSViewRepresentable {
         private var viewportReportScheduled = false
         /// One report per runloop turn: a scroll gesture sends many bounds changes.
         private func reportViewportTop() {
-            guard parent.onViewportTopChange != nil, !viewportReportScheduled else { return }
+            guard parent.onViewportTopChange != nil || !codeRegions.isEmpty, !viewportReportScheduled else { return }
             viewportReportScheduled = true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.viewportReportScheduled = false
-                if let top = self.scrollAnchor() { self.parent.onViewportTopChange?(top.offset, top.delta) }
+                self.updateCodeButtons()
+                if self.parent.onViewportTopChange != nil, let top = self.scrollAnchor() { self.parent.onViewportTopChange?(top.offset, top.delta) }
             }
         }
 

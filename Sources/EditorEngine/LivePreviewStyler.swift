@@ -6,7 +6,7 @@ import MarkdownCore
 public enum LivePreviewStyler {
     /// User-adjustable editor font size (Settings ▸ Appearance ▸ Font size,
     /// Obsidian-style). Every text role scales from this.
-    public static var baseFontSize: CGFloat = 15
+    public static var baseFontSize: CGFloat = 16
     /// Text and code fonts (Settings ▸ Appearance), as `EditorFonts` choices.
     public static var textFont = ""
     public static var codeFont = ""
@@ -29,16 +29,16 @@ public enum LivePreviewStyler {
     /// line is shorter (×1.0, no spacing) until its first character is restyled,
     /// so AppKit's scroll-to-caret went down on Return and back up on the next key.
     public static var typingAttributes: [NSAttributedString.Key: Any] {
-        [.font: baseFont, .foregroundColor: NSColor.textColor, .paragraphStyle: bodyParagraph()]
+        [.font: baseFont, .foregroundColor: EditorPalette.ink, .paragraphStyle: bodyParagraph()]
     }
 
     /// Body line height (Settings ▸ Appearance ▸ Line height).
-    public static var lineHeightMultiple: CGFloat = 1.3
+    public static var lineHeightMultiple: CGFloat = 1.6
 
     static func bodyParagraph() -> NSMutableParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineHeightMultiple = lineHeightMultiple
-        p.paragraphSpacing = 6
+        p.paragraphSpacing = 3
         return p
     }
 
@@ -70,7 +70,7 @@ public enum LivePreviewStyler {
     public static func apply(_ deco: DecorationSet, to storage: NSTextStorage) {
         let full = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
-        storage.setAttributes([.font: baseFont, .foregroundColor: NSColor.textColor,
+        storage.setAttributes([.font: baseFont, .foregroundColor: EditorPalette.ink,
                                .paragraphStyle: bodyParagraph()], range: full)
         // Phase 1: absolute styles (fonts/colors/paragraphs). Trait styles wait
         // so they can compose with whatever font phase 1 set (bold inside a
@@ -149,7 +149,7 @@ public enum LivePreviewStyler {
             case .inlineCode:
                 let size = max(4, current.pointSize - 1)
                 storage.addAttributes([.font: codeFont(ofSize: size),
-                                       .backgroundColor: NSColor.quaternaryLabelColor], range: sub)
+                                       .backgroundColor: EditorPalette.code], range: sub)
             case .math:
                 storage.addAttributes([.font: mathFont(ofSize: current.pointSize), .foregroundColor: mathColor], range: sub)
             default:
@@ -163,12 +163,13 @@ public enum LivePreviewStyler {
         case .heading(let level):
             // Heading sizes as multiples of the base, so the user's font-size
             // setting scales the whole hierarchy.
-            let ratios: [Int: CGFloat] = [1: 1.85, 2: 1.6, 3: 1.35, 4: 1.2, 5: 1.05, 6: 1.0]
+            let ratios: [Int: CGFloat] = [1: 1.625, 2: 1.375, 3: 1.1875, 4: 1.125, 5: 1.0625, 6: 1.0]
             let size = (baseFontSize * (ratios[level] ?? 1.0)).rounded()
             // Headings get breathing room above (more for higher levels).
             let p = bodyParagraph()
-            p.paragraphSpacingBefore = [1: 16, 2: 12, 3: 10][level] ?? 8
-            return [.font: EditorFonts.boldText(textFont, size: size),
+            p.lineHeightMultiple = 1.2
+            p.paragraphSpacingBefore = [1: 10, 2: 8, 3: 6][level] ?? 4
+            return [.font: textFont.isEmpty ? NSFont.systemFont(ofSize: size, weight: .semibold) : EditorFonts.boldText(textFont, size: size),
                     .paragraphStyle: p]
         case .bold:
             return [.font: NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)]
@@ -176,19 +177,19 @@ public enum LivePreviewStyler {
             return [.font: NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)]
         case .inlineCode:
             return [.font: codeFont(ofSize: baseFontSize - 1),
-                    .backgroundColor: NSColor.quaternaryLabelColor]
+                    .backgroundColor: EditorPalette.code]
         case .link:
-            return [.foregroundColor: NSColor.linkColor,
+            return [.foregroundColor: EditorPalette.accent,
                     .underlineStyle: NSUnderlineStyle.single.rawValue]
         case .tag:
             // A pill: accent text on a faint accent wash.
-            return [.foregroundColor: NSColor.controlAccentColor,
-                    .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.14)]
+            return [.foregroundColor: EditorPalette.accent,
+                    .backgroundColor: EditorPalette.accent.withAlphaComponent(0.14)]
         case .blockquote:
             let p = bodyParagraph()
             p.firstLineHeadIndent = 16
             p.headIndent = 16
-            return [.foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]
+            return [.foregroundColor: EditorPalette.secondary, .paragraphStyle: p]
         case .frontmatter:
             return [.font: codeFont(ofSize: baseFontSize - 3),
                     .foregroundColor: NSColor.tertiaryLabelColor]
@@ -209,17 +210,18 @@ public enum LivePreviewStyler {
             if done {
                 return [.paragraphStyle: p,
                         .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                        .foregroundColor: NSColor.secondaryLabelColor]
+                        .foregroundColor: EditorPalette.secondary]
             }
             return [.paragraphStyle: p]
         case .codeBlock:
             let p = bodyParagraph()
             p.lineHeightMultiple = 1.2   // code reads better a touch tighter
             p.paragraphSpacing = 0
-            // No head indent: code aligns with body text (an indent here read as
-            // an unwanted leading space). Background comes from CodeBlockFragment
-            // (full-width slab), not per-glyph backgroundColor.
-            return [.font: codeFont(ofSize: baseFontSize - 1),
+            // Keep wrapped code aligned with its first line inside the slab.
+            p.firstLineHeadIndent = 16
+            p.headIndent = 16
+            p.tailIndent = -16
+            return [.font: codeFont(ofSize: baseFontSize - 2),
                     .paragraphStyle: p]
         case .callout:
             let p = bodyParagraph()
@@ -229,7 +231,7 @@ public enum LivePreviewStyler {
                     .paragraphStyle: p]
         case .strikethrough:
             return [.strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                    .foregroundColor: NSColor.secondaryLabelColor]
+                    .foregroundColor: EditorPalette.secondary]
         case .highlight:
             return [.backgroundColor: highlightColor]
         case .math:
@@ -238,9 +240,9 @@ public enum LivePreviewStyler {
             // Raised and small, like a printed footnote mark.
             return [.font: EditorFonts.text(textFont, size: (baseFontSize * 0.72).rounded()),
                     .baselineOffset: (baseFontSize * 0.35).rounded(),
-                    .foregroundColor: NSColor.controlAccentColor]
+                    .foregroundColor: EditorPalette.accent]
         case .footnoteDef:
-            return [.foregroundColor: NSColor.secondaryLabelColor]
+            return [.foregroundColor: EditorPalette.secondary]
         }
     }
 
@@ -263,14 +265,14 @@ public enum LivePreviewStyler {
         return NSRange(location: lo, length: hi - lo)
     }
 
-    /// Syntax-highlight palette (system colors adapt to light/dark).
+    /// Syntax highlighting follows the paper and ink palette.
     static func codeColor(_ kind: CodeHighlighter.TokenKind) -> NSColor {
         switch kind {
-        case .keyword: return .systemPink
-        case .type:    return .systemTeal
-        case .string:  return .systemGreen
-        case .number:  return .systemOrange
-        case .comment: return .secondaryLabelColor
+        case .keyword: return EditorPalette.keyword
+        case .type:    return EditorPalette.typeName
+        case .string:  return EditorPalette.string
+        case .number:  return EditorPalette.number
+        case .comment: return EditorPalette.secondary
         }
     }
 

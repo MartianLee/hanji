@@ -6,6 +6,23 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
+First public release of Hanji, a local-first Markdown editor for macOS 14 and later.
+
+### Highlights
+- A centered writing column, adjustable typography, and light and dark palettes.
+- Split numbered items with Return and indent or outdent selected list rows together.
+- Vault-specific favorites and recent notes, daily note access, and save status.
+- Language labels and copy controls on inactive code blocks.
+
+### Plugin SDK
+- A starter module, generator and shared catalog make it possible to contribute
+  a plugin without editing app startup.
+- Duplicate registration IDs are rejected. Disabling a plugin removes its
+  renderers and closes registration for that activation. Daily-note providers
+  can no longer clear another plugin's service.
+
 ### Editor
 - Reading mode (⌘E, the toolbar's book button, View ▸ Reading Mode, or the
   command palette): a tab shows its note fully rendered and takes no typing;
@@ -103,11 +120,7 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
 - Proper names in Settings ▸ Plugins, and no Korean left in the English interface
   (Calendar's Today, the query error).
 
-## [0.1.0] - 2026-09-26
-
-First public release.
-
-### Editor
+### Core editing features
 - Live Preview with caret-aware marker hiding: headings, bold, italic, inline
   code, links & wikilinks, blockquotes, callouts, frontmatter, lists & tasks.
 - Rendered bullets (`•`) and clickable task checkboxes (☐ / ☑), centred on the
@@ -116,7 +129,7 @@ First public release.
   the notes that carry them (a parent tag finds nested ones), and never taken
   from code.
 - Numbered lists (`1. ` / `2) `); Return continues the list — same bullet and
-  indent, numbers incrementing — and clears the marker on an empty item.
+  indent, numbers incrementing — and moves up a level or exits on an empty item.
 - Fenced code blocks: full-width slab background + syntax highlighting
   (Swift, JS/TS, Python, JSON, shell, with a C-like fallback).
 - Inline images (`![[file]]` / `![alt](path)`), mermaid diagrams, horizontal rules.

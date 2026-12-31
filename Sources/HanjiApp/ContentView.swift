@@ -66,24 +66,62 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder private var modeTabs: some View {
-        HStack(spacing: 14) {
-            modeTab(.files, icon: "doc.text", help: "Files")
-            modeTab(.search, icon: "magnifyingglass", help: "Search (⇧⌘F)")
-            Spacer()
+    private var modeTabs: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: openVault) {
+                HStack {
+                    Image(systemName: "folder")
+                    Text(appState.vaultRoot?.lastPathComponent ?? "Hanji").font(.headline).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Open vault folder")
+            Picker("Sidebar", selection: $uiState.sidebarMode) {
+                Text("Files").tag(SidebarMode.files)
+                Text("Search vault").tag(SidebarMode.search)
+            }.pickerStyle(.segmented).labelsHidden().help("Search vault (⇧⌘F)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.bar)
+        .padding(12)
+        .background(Color(nsColor: EditorPalette.sidebar))
     }
 
-    private func modeTab(_ mode: SidebarMode, icon: String, help: String) -> some View {
-        Button { uiState.sidebarMode = mode } label: {
-            Image(systemName: icon)
-                .foregroundStyle(uiState.sidebarMode == mode ? Color.accentColor : Color.secondary)
+    private var shortcuts: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Menu {
+                if let url = appState.selectedFile?.url {
+                    favoriteAction(appState.relativePath(of: url))
+                    Divider()
+                }
+                shortcutEntries(appState.favoriteNotes)
+            } label: { Label("Favorites", systemImage: "star") }
+            .disabled(appState.selectedFile == nil && appState.favoriteNotes.isEmpty)
+            Menu { shortcutEntries(appState.recentNotes) } label: {
+                Label("Recent notes", systemImage: "clock")
+            }.disabled(appState.recentNotes.isEmpty)
+            if let daily = pluginManager.dailyNotes {
+                Button { daily.openDailyNote(on: Date()) } label: {
+                    Label("Daily note", systemImage: "calendar")
+                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 28)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
-        .help(help)
+        .menuStyle(.borderlessButton)
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(Color(nsColor: EditorPalette.sidebar))
+    }
+
+    private func favoriteAction(_ path: String) -> some View {
+        Button(appState.favoriteNotes.contains(path) ? "Remove from Favorites" : "Add to Favorites") {
+            appState.toggleFavorite(path)
+        }
+    }
+
+    private func shortcutEntries(_ paths: [String]) -> some View {
+        ForEach(paths, id: \.self) { path in
+            Button(path) { appState.openShortcut(path) }
+        }
     }
 
     /// The left column's visibility, driven by ⌘B (uiState.leftSidebarVisible) and
@@ -103,10 +141,16 @@ struct ContentView: View {
                 if uiState.sidebarMode == .search {
                     SearchPanelView()
                 } else {
+                    shortcuts
+                    Divider()
                     filterField
                     List(selection: $treeSelection) {
                         treeRows(visibleTree)
                     }
+                    .environment(\.defaultMinListRowHeight, 29)
+                    .tint(Color(nsColor: EditorPalette.accent))
+                    .scrollContentBackground(.hidden)
+                    .background(Color(nsColor: EditorPalette.sidebar))
                     Divider()
                     // Obsidian-style bottom-left shortcut into Settings.
                     HStack {
@@ -121,7 +165,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(.bar)
+                    .background(Color(nsColor: EditorPalette.sidebar))
                 }
             }
             .contextMenu {
@@ -161,18 +205,17 @@ struct ContentView: View {
             }
         }
         .navigationTitle(appState.vaultRoot?.lastPathComponent ?? "Hanji")
-        // Wide enough that the toolbar keeps New note (and New folder) instead
-        // of folding them into the » overflow at the default ~207pt.
+        // Keep the vault picker and both search modes legible.
         .navigationSplitViewColumnWidth(min: 230, ideal: 250, max: 400)
         .toolbar {
             ToolbarItemGroup {
                 Button(action: { newNote(in: targetFolder) }) { Image(systemName: "square.and.pencil") }
                     .help("New note")
-                Button(action: { newFolder(in: targetFolder) }) { Image(systemName: "folder.badge.plus") }
-                    .help("New folder")
-                sortMenu
-                Button(action: openVault) { Image(systemName: "folder") }
-                    .help("Open vault folder")
+                Menu {
+                    Button("New Folder") { newFolder(in: targetFolder) }
+                    sortMenu
+                    Button("Open Vault…", action: openVault)
+                } label: { Image(systemName: "ellipsis.circle") }.help("File options")
             }
         }
         .alert("Move to Trash?", isPresented: Binding(get: { !deleteTargets.isEmpty },
@@ -224,7 +267,12 @@ struct ContentView: View {
                     if !focused && renameTarget != nil { commitRename() }
                 }
         } else {
-            Label(displayName(node), systemImage: node.isDirectory ? "folder" : "doc.text")
+            Label {
+                Text(displayName(node)).lineLimit(1)
+            } icon: {
+                Image(systemName: node.isDirectory ? "folder" : "doc.text")
+                    .imageScale(.small).foregroundStyle(.secondary)
+            }
                 .contextMenu { contextMenu(for: node) }
                 .draggable(node.url)
                 .dropDestination(for: URL.self) { urls, _ in
@@ -260,7 +308,7 @@ struct ContentView: View {
     private var filterField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).imageScale(.small)
-            TextField("Filter notes", text: $filterText)
+            TextField("Filter by filename", text: $filterText)
                 .textFieldStyle(.plain)
                 .font(.callout)
             if !filterText.isEmpty {
@@ -271,7 +319,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.bar)
+        .background(Color(nsColor: EditorPalette.sidebar))
     }
 
     private var visibleTree: [FileNode] {
@@ -319,7 +367,7 @@ struct ContentView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Image(systemName: "arrow.up.arrow.down")
+            Label("Sort by", systemImage: "arrow.up.arrow.down")
         }
         .help("Sort order")
     }
@@ -340,6 +388,7 @@ struct ContentView: View {
                 // Look the note up when the item is chosen, not here: SwiftUI builds
                 // every row's menu each time the view updates — every keystroke —
                 // and a lookup per row made typing crawl in a big vault.
+                favoriteAction(appState.relativePath(of: node.url))
                 Button("Open in New Tab") {
                     let url = node.url.standardizedFileURL
                     if let f = appState.files.first(where: { $0.url.standardizedFileURL == url }) { appState.open(f, newTab: true) }
@@ -466,6 +515,14 @@ struct ContentView: View {
                     .help("Forward (⌥⌘→)")
                     .disabled(!appState.canGoForward)
             }
+            if let url = appState.selectedFile?.url {
+                ToolbarItem(placement: .principal) {
+                    let path = appState.relativePath(of: url)
+                    Text((path as NSString).deletingPathExtension.replacingOccurrences(of: "/", with: "  ›  "))
+                        .lineLimit(1).truncationMode(.head).font(.callout).foregroundStyle(.secondary)
+                        .help(path)
+                }
+            }
             // Pushes the rest to the trailing edge, where the window title used to.
             // Before macOS 26 — or built with an SDK older than 26 (Swift < 6.2),
             // which has no ToolbarSpacer — they stay next to Back/Forward.
@@ -483,7 +540,17 @@ struct ContentView: View {
                 .help(reading ? "Edit (⌘E)" : "Reading mode (⌘E)")
                 .disabled(appState.activeTabID == nil)
             }
-            ToolbarItem { Button("Save", action: appState.save) }
+            if appState.selectedFile != nil {
+                ToolbarItem {
+                    let problem = appState.externalConflict != nil || appState.missingOnDisk
+                    let dirty = appState.isDirty
+                    Label(problem ? "Needs attention" : dirty ? "Unsaved" : "Saved",
+                          systemImage: problem ? "exclamationmark.triangle" : dirty ? "circle" : "checkmark")
+                        .labelStyle(.titleAndIcon).font(.caption)
+                        .foregroundStyle(problem ? Color.orange : Color(nsColor: EditorPalette.secondary))
+                        .help("Save (⌘S)")
+                }
+            }
             ToolbarItem {
                 Button { uiState.rightSidebarVisible.toggle() } label: {
                     Image(systemName: "sidebar.trailing")
@@ -510,7 +577,7 @@ struct ContentView: View {
             if let tab = pane.tabs.first(where: { $0.id == pane.activeTabID }) {
                 let fileURL = isActivePane ? (appState.selectedFile?.url ?? tab.file.url) : tab.file.url
                 InlineTitleView(fileURL: fileURL, maxLineWidth: readableWidth,
-                                font: EditorFonts.boldText(appState.textFont, size: 28),
+                                font: EditorFonts.boldText(appState.textFont, size: 30),
                                 isReadOnly: tab.isReading, rename: { appState.renameFromTitle($0, to: $1) }, enterBody: { appState.pendingCursorOffset = 0 },
                    onFocus: { appState.focusPane(pane.id) },
                    focusRequest: uiState.titleFocusToken, takesFocusRequests: isActivePane)
@@ -632,7 +699,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 3)
-            .background(.bar)
+            .background(Color(nsColor: EditorPalette.sidebar))
         }
     }
 
@@ -648,6 +715,7 @@ struct ContentView: View {
             }
             .padding()
         }
+        .background(Color(nsColor: EditorPalette.sidebar))
         .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 320)
     }
 
@@ -802,10 +870,11 @@ private struct InlineTitleView: View {
         .font(Font(font as CTFont))
         .frame(maxWidth: maxLineWidth ?? .infinity, alignment: .leading)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 24)
-        .padding(.top, 18)
+        .foregroundStyle(Color(nsColor: EditorPalette.ink))
+        .padding(.horizontal, EditorPalette.margin)
+        .padding(.top, 22)
         .padding(.bottom, 6)
-        .background(Color(nsColor: .textBackgroundColor))   // match the editor body
+        .background(Color(nsColor: EditorPalette.paper))   // match the editor body
     }
 
     /// The field editor the focused title types into.

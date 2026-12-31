@@ -10,7 +10,7 @@ func fontSettingChecks() {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let s1 = AppState(defaults: defaults)
-    expectEqual(s1.fontSize, 15, "default font size is 15")
+    expectEqual(s1.fontSize, 16, "default font size is 16")
     s1.fontSize = 19
     let s2 = AppState(defaults: defaults)
     expectEqual(s2.fontSize, 19, "font size persists across instances")

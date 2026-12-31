@@ -17,7 +17,7 @@ func stylerChecks() {
 
     // Heading content ('T' at offset 2) should use a large font.
     let headingFont = storage.attributes(at: 2, effectiveRange: nil)[.font] as? NSFont
-    expect(headingFont != nil && headingFont!.pointSize >= 20, "heading content uses a large font")
+    expect(headingFont != nil && headingFont!.pointSize == 26, "heading content uses a large font")
 
     // A hidden marker ('#' at offset 0, caret away) should use a near-zero font.
     let markerFont = storage.attributes(at: 0, effectiveRange: nil)[.font] as? NSFont
@@ -25,9 +25,9 @@ func stylerChecks() {
 
     // Reading rhythm: body text carries the roomier line height + paragraph gap.
     let bodyParagraph = storage.attributes(at: 9, effectiveRange: nil)[.paragraphStyle] as? NSParagraphStyle
-    expect(bodyParagraph != nil && abs(bodyParagraph!.lineHeightMultiple - 1.3) < 0.01,
+    expect(bodyParagraph != nil && abs(bodyParagraph!.lineHeightMultiple - 1.6) < 0.01,
            "body line height multiple applied")
-    expect(bodyParagraph != nil && bodyParagraph!.paragraphSpacing == 6, "paragraph gap applied")
+    expect(bodyParagraph != nil && bodyParagraph!.paragraphSpacing == 3, "paragraph gap applied")
 
     // Trait composition: bold inside a heading keeps the heading size.
     let h = "# A **b** c"

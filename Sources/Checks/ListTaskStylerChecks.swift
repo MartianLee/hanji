@@ -34,7 +34,7 @@ func listTaskStylerChecks() {
     }
     let small = orderedIndent(at: 15)
     let large = orderedIndent(at: 30)
-    LivePreviewStyler.baseFontSize = 15   // leave the shared default as we found it
+    LivePreviewStyler.baseFontSize = 16   // leave the shared default as we found it
     expect(small > 15 && small < 45, "ordered indent is about a '10. ' wide at 15pt (got \(small))")
     expect(large > small * 1.5, "ordered indent scales with the font size (\(small) → \(large))")
 }

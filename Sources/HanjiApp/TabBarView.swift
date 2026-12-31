@@ -1,4 +1,5 @@
 import SwiftUI
+import EditorEngine
 import AppCore
 
 /// Horizontal strip of one pane's open-note tabs. Tabs can be dragged to
@@ -39,7 +40,7 @@ struct TabBarView: View {
                 }
             }
             .frame(height: 32)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color(nsColor: EditorPalette.sidebar))
             Divider()
         }
     }
@@ -57,7 +58,7 @@ struct TabBarView: View {
             .buttonStyle(.plain).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12).frame(height: 32)
-        .background(isActive ? Color(nsColor: .textBackgroundColor) : Color.clear)
+        .background(isActive ? Color(nsColor: EditorPalette.paper) : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { appState.focusPane(pane.id) }
     }
@@ -90,7 +91,7 @@ struct TabBarView: View {
             }
         }
         .padding(.horizontal, 12).frame(height: 32)
-        .background(isActive ? Color(nsColor: .textBackgroundColor) : Color.clear)
+        .background(isActive ? Color(nsColor: EditorPalette.paper) : Color.clear)
         .overlay(alignment: .leading) {
             if dropTarget == tab.id {
                 Rectangle().fill(Color.accentColor).frame(width: 2)

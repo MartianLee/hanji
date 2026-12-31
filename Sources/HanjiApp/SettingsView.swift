@@ -44,8 +44,8 @@ struct SettingsView: View {
                     Text("\(Int(appState.fontSize)) pt")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Button("Reset") { appState.fontSize = 15 }
-                        .disabled(appState.fontSize == 15)
+                    Button("Reset") { appState.fontSize = AppState.defaultFontSize }
+                        .disabled(appState.fontSize == AppState.defaultFontSize)
                 }
                 Text("Change the default font size of the editor.")
                     .font(.caption)
