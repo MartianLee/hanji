@@ -49,14 +49,14 @@ public struct CommandLineTool {
         let limit = options["limit"].flatMap(Int.init)
         do {
             if command == "mcp" {
-                let server = MCPServer(version: version, vault: { try vault(options["vault"]) }, open: open)
+                let server = MCPServer(version: version, vault: { try self.vault(options["vault"]) }, open: open)
                 while let line = readLine() { server.answer(line).map(write) }
                 return 0
             }
             let needsText = ["search", "read", "backlinks", "open"].contains(command)
             guard needsText || ["list", "tags"].contains(command) else { return fail("There's no command \"\(command)\". See hanji-cli --help.", 2) }
             guard !needsText || !text.isEmpty else { return fail("\(command) needs \(command == "search" ? "something to look for" : "a note").", 2) }
-            let vault = try vault(options["vault"])
+            let vault = try self.vault(options["vault"])
             switch command {
             case "search":
                 let found = try vault.search(text, limit: limit ?? 20)
