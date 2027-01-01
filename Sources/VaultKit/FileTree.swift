@@ -97,7 +97,10 @@ extension Vault {
         var base = (name?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
         if base.lowercased().hasSuffix(".md") { base = String(base.dropLast(3)) }
         let url = availableURL(in: dir, base: base, ext: "md")
-        try write("", to: MarkdownFile(url: url))
+        // A sync client may have claimed the name after availableURL checked it.
+        // Never turn a losing create into a replacement.
+        try Data().write(to: url, options: .withoutOverwriting)
+        OwnWrites.shared.willWrite("", to: url)
         return url
     }
 
@@ -107,7 +110,7 @@ extension Vault {
         let dir = folder ?? root
         let base = (name?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
         let url = availableURL(in: dir, base: base, ext: nil)
-        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        try fm.createDirectory(at: url, withIntermediateDirectories: false)
         return url
     }
 

@@ -13,10 +13,10 @@ func editorScrollChecks() {
         lines += ["## Section \(i)", "Paragraph \(i) with **bold**, `code` and a [[link]].", "- item \(i)", ""]
     }
     var text = lines.joined(separator: "\n")
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+    let window = CheckWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
                           styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = NSHostingView(rootView: MarkdownEditorView(text: Binding(get: { text }, set: { text = $0 })))
-    window.makeKeyAndOrderFront(nil)
+    window.presentForChecks()
     defer { window.orderOut(nil) }
     func pump(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
     pump(0.5)

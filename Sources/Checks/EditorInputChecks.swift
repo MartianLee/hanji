@@ -7,7 +7,7 @@ import MarkdownCore
 final class EditorHarness {
     var text: String
     var cursorOffset: Int?
-    let window: NSWindow
+    let window: CheckWindow
     let textView: NSTextView
 
     var lineHeight: CGFloat
@@ -50,7 +50,7 @@ final class EditorHarness {
         cursorOffset = initialOffset
         self.lineHeight = lineHeight
         self.maxLineWidth = maxLineWidth
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+        window = CheckWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         var box: EditorHarness?
         let binding = Binding(get: { box?.text ?? initial }, set: { box?.text = $0 })
@@ -66,7 +66,7 @@ final class EditorHarness {
                                                               onLeaveTop: { box?.leftTop += 1 }))
         hosting = host
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
+        window.presentForChecks()
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         func find(_ v: NSView) -> NSTextView? { (v as? NSTextView) ?? v.subviews.lazy.compactMap(find).first }
         guard let tv = find(window.contentView!) else { return nil }
@@ -550,6 +550,7 @@ func editorLinkCompletionChecks() {
     expectEqual(h.textView.selectedRange().location, 13, "the caret lands after ]]")
 
     h.type(" and [[")                         // an empty query lists notes by name
+    checkWindowVisibility()
     down(); h.key("\t", 48); h.pump()
     expectEqual(h.text, "See [[Alpha]] and [[Beta]]", "↓ then Tab takes the second")
 
@@ -896,7 +897,10 @@ func editorListWorkflowChecks() {
     check("9) 가🙂나\n10) 다", NSRange(location: 6, length: 0), "\r",
           "9) 가🙂\n10) 나\n11) 다", "split after emoji across digit boundary")
     check("1. A\nplain", NSRange(location: 0, length: 10), "\t",
-          "1. A\nplain", "mixed selection never loses text")
+          "\t1. A\n\tplain", "mixed selection never loses text")
+    check("한글🙂\n\nnext\nend", NSRange(location: 1, length: 10), "\t",
+          "\t한글🙂\n\n\tnext\nend", "drag selection indents whole lines without touching the next row")
+    check("plain", NSRange(location: 1, length: 2), "\t", "\tplain", "partial selection preserves text")
     check("9. A\n10. B\n11. C", NSRange(location: 9, length: 7), "\t",
           "9. A\n\t1. B\n\t2. C", "partial selection tracks shrinking numbers")
 }

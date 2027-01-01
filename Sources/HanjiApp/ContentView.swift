@@ -28,6 +28,19 @@ struct ContentView: View {
             }
         }
         .overlay { paletteOverlay }
+        .sheet(item: $uiState.creation) { request in
+            CreateItemSheet(request: request) { name in
+                uiState.creation = nil
+                filterText = ""
+                appState.createItem(inFolder: request.folder, name: name, directory: request.directory) { url in
+                    if request.directory {
+                        expandAncestors(of: url)
+                        treeSelection = [url]
+                    }
+                }
+            }
+        }
+        .onChange(of: appState.vaultRoot) { _, _ in uiState.creation = nil }
         .sheet(item: $uiState.history) { HistoryView(scope: $0).id($0) }
         // On the window's content, not the file sidebar, which can be hidden (⌘B).
         .alert("Couldn\u{2019}t complete", isPresented: Binding(get: { fileErrorMessage != nil },
@@ -87,29 +100,42 @@ struct ContentView: View {
     }
 
     private var shortcuts: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 2) {
             Menu {
                 if let url = appState.selectedFile?.url {
                     favoriteAction(appState.relativePath(of: url))
                     Divider()
                 }
                 shortcutEntries(appState.favoriteNotes)
-            } label: { Label("Favorites", systemImage: "star") }
+            } label: { shortcutLabel("Favorites", icon: "star") }
             .disabled(appState.selectedFile == nil && appState.favoriteNotes.isEmpty)
             Menu { shortcutEntries(appState.recentNotes) } label: {
-                Label("Recent notes", systemImage: "clock")
+                shortcutLabel("Recent notes", icon: "clock")
             }.disabled(appState.recentNotes.isEmpty)
             if let daily = pluginManager.dailyNotes {
                 Button { daily.openDailyNote(on: Date()) } label: {
-                    Label("Daily note", systemImage: "calendar")
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 28)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                    shortcutLabel("Daily note", icon: "calendar", isMenu: false)
+                }
             }
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .padding(.horizontal, 14).padding(.vertical, 6)
         .background(Color(nsColor: EditorPalette.sidebar))
+    }
+
+    private func shortcutLabel(_ title: LocalizedStringKey, icon: String, isMenu: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).frame(width: 18).accessibilityHidden(true)
+            Text(title).lineLimit(1)
+            Spacer(minLength: 0)
+            if isMenu {
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+        }
+        .frame(height: 28)
+        .contentShape(Rectangle())
     }
 
     private func favoriteAction(_ path: String) -> some View {
@@ -191,18 +217,6 @@ struct ContentView: View {
                 guard let url = file?.url else { return }
                 reveal(url, with: proxy)
             }
-            .onChange(of: uiState.renameRequest) { _, url in
-                // A just-created item wants its name typed right away: make the
-                // row visible (expand ancestors), select it, scroll to it, and
-                // begin the inline rename with the keyboard in the field.
-                guard let url else { return }
-                uiState.renameRequest = nil
-                expandAncestors(of: url)
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                treeSelection = [url]
-                startRename(FileNode(url: url, isDirectory: isDir, children: isDir ? [] : nil), prefill: false)
-                DispatchQueue.main.async { withAnimation { proxy.scrollTo(url) } }
-            }
         }
         .navigationTitle(appState.vaultRoot?.lastPathComponent ?? "Hanji")
         // Keep the vault picker and both search modes legible.
@@ -210,6 +224,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button(action: { newNote(in: targetFolder) }) { Image(systemName: "square.and.pencil") }
+                    .disabled(appState.creatingItem)
                     .help("New note")
                 Menu {
                     Button("New Folder") { newFolder(in: targetFolder) }
@@ -251,8 +266,6 @@ struct ContentView: View {
     @ViewBuilder private func treeRow(_ node: FileNode) -> some View {
         if renameTarget?.url == node.url {
             // Inline rename: edit in place; ⏎ commits, Esc cancels, blur commits.
-            // For fresh items the field starts empty with the auto-name as the
-            // placeholder, so the user just types the real name.
             TextField(displayName(node), text: $renameText)
                 .textFieldStyle(.plain)
                 .focused($renameFieldFocused)
@@ -275,6 +288,11 @@ struct ContentView: View {
             }
                 .contextMenu { contextMenu(for: node) }
                 .draggable(node.url)
+                .overlay {
+                    if !node.isDirectory {
+                        TabDragAnchor(.file(node.url) { treeSelection = [node.url] })
+                    }
+                }
                 .dropDestination(for: URL.self) { urls, _ in
                     // Dropping on a folder moves into it; on a file, into its parent.
                     handleDrop(urls, into: node.isDirectory ? node.url : node.url.deletingLastPathComponent())
@@ -285,11 +303,12 @@ struct ContentView: View {
     private func commitRename() {
         guard let target = renameTarget else { return }
         renameTarget = nil
-        // Empty (fresh item, nothing typed) or unchanged → keep the current name.
+        // Keep the current name for empty or unchanged input.
         guard !renameText.trimmingCharacters(in: .whitespaces).isEmpty,
               renameText != displayName(target) else { return }
-        do { let url = try appState.rename(target.url, to: renameText); treeSelection = [url] }
-        catch { fileErrorMessage = error.localizedDescription }
+        appState.relocate(target.url, .rename(renameText)) { url in
+            if let url { treeSelection = [url] }
+        }
     }
 
     /// Expand every ancestor folder of `url` so its row is visible.
@@ -438,19 +457,19 @@ struct ContentView: View {
         node.isDirectory ? node.name : node.url.deletingPathExtension().lastPathComponent
     }
 
-    /// Create with an auto-name, then immediately type the real one (Obsidian-style).
+
     private func newNote(in folder: URL?) {
-        guard let url = appState.newNote(inFolder: folder) else { return }
-        uiState.renameRequest = url
+        guard !appState.creatingItem else { return }
+        uiState.creation = .init(folder: folder, directory: false)
     }
 
     private func newFolder(in folder: URL?) {
-        guard let url = appState.newFolder(inFolder: folder) else { return }
-        uiState.renameRequest = url
+        guard !appState.creatingItem else { return }
+        uiState.creation = .init(folder: folder, directory: true)
     }
 
-    private func startRename(_ node: FileNode, prefill: Bool = true) {
-        renameText = prefill ? displayName(node) : ""
+    private func startRename(_ node: FileNode) {
+        renameText = displayName(node)
         renameTarget = node
     }
 
@@ -476,17 +495,16 @@ struct ContentView: View {
 
     /// Move several items into `folder`, keeping the selection on the moved items.
     private func performMove(_ urls: [URL], to folder: URL) {
-        var newSelection = Set<URL>()
-        for url in urls {
-            do { newSelection.insert(try appState.move(url, into: folder)) }
-            catch let error as VaultError {
-                if case .cannotMoveIntoItself = error { continue }   // silent no-op, like Finder
-                fileErrorMessage = error.localizedDescription
-            } catch {
-                fileErrorMessage = error.localizedDescription
+        func next(_ remaining: ArraySlice<URL>, _ selection: Set<URL>) {
+            guard let url = remaining.first else {
+                if !selection.isEmpty { treeSelection = selection }
+                return
+            }
+            appState.relocate(url, .move(folder)) { dest in
+                next(remaining.dropFirst(), dest.map { selection.union([$0]) } ?? selection)
             }
         }
-        if !newSelection.isEmpty { treeSelection = newSelection }
+        next(urls[...], [])
     }
 
     @ViewBuilder private var editorPane: some View {
@@ -578,7 +596,7 @@ struct ContentView: View {
                 let fileURL = isActivePane ? (appState.selectedFile?.url ?? tab.file.url) : tab.file.url
                 InlineTitleView(fileURL: fileURL, maxLineWidth: readableWidth,
                                 font: EditorFonts.boldText(appState.textFont, size: 30),
-                                isReadOnly: tab.isReading, rename: { appState.renameFromTitle($0, to: $1) }, enterBody: { appState.pendingCursorOffset = 0 },
+                                isReadOnly: tab.isReading, rename: { appState.relocate($0, .rename($1)) }, enterBody: { appState.pendingCursorOffset = 0 },
                    onFocus: { appState.focusPane(pane.id) },
                    focusRequest: uiState.titleFocusToken, takesFocusRequests: isActivePane)
                 if isActivePane, appState.externalConflict != nil {
@@ -667,13 +685,16 @@ struct ContentView: View {
                 emptyPageRow("Open a note", "⌘O") { appState.focusPane(pane.id); uiState.palette = .files }
                 emptyPageRow("New note", "⌘N") {
                     appState.focusPane(pane.id)
-                    if let url = appState.newNote() { uiState.renameRequest = url }
+                    newNote(in: nil)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture { appState.focusPane(pane.id) }
+        .dropDestination(for: URL.self) { urls, _ in
+            appState.dropNotes(urls, before: nil, in: pane)
+        }
     }
 
     private func emptyPageRow(_ title: String, _ shortcut: String, action: @escaping () -> Void) -> some View {
@@ -686,10 +707,13 @@ struct ContentView: View {
     /// Thin footer bar with plugin status items (e.g. word count), and on the
     /// left a passing message from the app ("Updated 3 links in 2 notes").
     @ViewBuilder private var statusBar: some View {
-        if appState.status != nil || (appState.selectedFile != nil && !pluginManager.statusItems.isEmpty) {
+        if appState.creatingItem || appState.status != nil || (appState.selectedFile != nil && !pluginManager.statusItems.isEmpty) {
             Divider()
             HStack(spacing: 12) {
-                if let status = appState.status {
+                if appState.creatingItem {
+                    ProgressView().controlSize(.small)
+                    Text("Creating in vault…").font(.caption)
+                } else if let status = appState.status {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -903,5 +927,31 @@ private struct InlineTitleView: View {
 
     private func apply(_ pending: TitleDraft.Rename?) {
         if let pending { rename(pending.url, pending.name) }
+    }
+}
+
+/// Enter confirms a single creation. Escape never creates an Untitled file.
+private struct CreateItemSheet: View {
+    let request: UIState.Creation
+    let create: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(request.directory ? "New folder" : "New note").font(.headline)
+            TextField("Untitled", text: $name).focused($focused)
+                .onAppear { focused = true }
+            HStack {
+                if let folder = request.folder {
+                    Label(folder.lastPathComponent, systemImage: "folder").lineLimit(1).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Create") { create(name) }.keyboardShortcut(.defaultAction)
+                    .disabled(name.contains("/") || name.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("."))
+            }
+        }.padding(22).frame(width: 360)
     }
 }

@@ -11,9 +11,12 @@ final class UIState: ObservableObject {
     @Published var history: HistoryScope?
     /// Expanded sidebar folders (lives here so menu commands can collapse/expand all).
     @Published var expandedFolders: Set<URL> = []
-    /// Ask the sidebar to start an inline rename for a just-created item (set by
-    /// context menus and the ⌘N/⇧⌘N menu commands alike).
-    @Published var renameRequest: URL?
+    struct Creation: Identifiable {
+        let id = UUID()
+        let folder: URL?
+        let directory: Bool
+    }
+    @Published var creation: Creation?
     @Published var sidebarMode: SidebarMode = .files
     /// Incremented to ask the search panel to grab keyboard focus (⇧⌘F).
     @Published var searchFocusToken = 0

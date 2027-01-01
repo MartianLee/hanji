@@ -2,6 +2,19 @@ import SwiftUI
 import EditorEngine
 import AppCore
 
+private enum TabDrop: Transferable {
+    case file(URL)
+    case tab(UUID)
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(importing: { (url: URL) in TabDrop.file(url) })
+        ProxyRepresentation(importing: { (value: String) in
+            guard let id = UUID(uuidString: value) else { throw CocoaError(.fileReadCorruptFile) }
+            return TabDrop.tab(id)
+        })
+    }
+}
+
 /// Horizontal strip of one pane's open-note tabs. Tabs can be dragged to
 /// reorder within the pane (insert-style); a trailing zone drops to the end.
 /// When they don't all fit, the strip scrolls sideways, by a sideways swipe or
@@ -11,6 +24,18 @@ struct TabBarView: View {
     let pane: Pane
     @State private var dropTarget: UUID?
     @State private var endTargeted = false
+
+    private func accept(_ items: [TabDrop], before target: UUID?) -> Bool {
+        if case .tab(let id) = items.first {
+            guard pane.tabs.contains(where: { $0.id == id }) else { return false }
+            appState.moveTab(id, before: target, in: pane)
+            return true
+        }
+        return appState.dropNotes(items.compactMap {
+            if case .file(let url) = $0 { return url }
+            return nil
+        }, before: target, in: pane)
+    }
 
     var body: some View {
         if !pane.tabs.isEmpty {
@@ -31,16 +56,18 @@ struct TabBarView: View {
                         .overlay(alignment: .leading) {
                             if endTargeted { Rectangle().fill(Color.accentColor).frame(width: 2) }
                         }
-                        .dropDestination(for: String.self) { items, _ in
+                        .dropDestination(for: TabDrop.self) { items, _ in
                             endTargeted = false
-                            guard let s = items.first, let dropped = UUID(uuidString: s) else { return false }
-                            appState.moveTab(dropped, before: nil, in: pane)
-                            return true
+                            return accept(items, before: nil)
                         } isTargeted: { endTargeted = $0 }
                 }
             }
             .frame(height: 32)
             .background(Color(nsColor: EditorPalette.sidebar))
+            .background(TabDragAnchor(.strip(pane, appState)))
+            .dropDestination(for: TabDrop.self) { items, _ in
+                accept(items, before: nil)
+            }
             Divider()
         }
     }
@@ -75,6 +102,9 @@ struct TabBarView: View {
             Text(tab.file.url.deletingPathExtension().lastPathComponent)
                 .font(.callout).lineLimit(1)
                 .foregroundStyle(isActive ? .primary : .secondary)
+                .overlay {
+                    TabDragAnchor(.title(tab.id) { appState.focusPane(pane.id); appState.switchTab(tab.id) })
+                }
             if dirty { Circle().fill(Color.secondary).frame(width: 6, height: 6) }
             if tab.isPinned {
                 // Pinned: no close button — unpin first (click the pin, or the menu).
@@ -111,11 +141,10 @@ struct TabBarView: View {
             Button("Move to Right Pane") { appState.moveTabToSide(tab.id, .right) }
                 .disabled(!appState.canMoveTab(tab.id, .right))
         }
+        .background(TabDragAnchor(.tab(tab.id)))
         .draggable(tab.id.uuidString)
-        .dropDestination(for: String.self) { items, _ in
-            guard let s = items.first, let dropped = UUID(uuidString: s) else { return false }
-            appState.moveTab(dropped, before: tab.id, in: pane)
-            return true
+        .dropDestination(for: TabDrop.self) { items, _ in
+            return accept(items, before: tab.id)
         } isTargeted: { hovering in
             if hovering { dropTarget = tab.id }
             else if dropTarget == tab.id { dropTarget = nil }

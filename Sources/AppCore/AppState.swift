@@ -158,6 +158,11 @@ public final class AppState: ObservableObject {
     public let rendererRegistry = DefaultRendererRegistry()
 
     private var vault: Vault?
+    private var vaultSession = UUID()
+    @Published public private(set) var relocating = false
+    private let fileQueue = DispatchQueue(label: "io.hanji.files", qos: .userInitiated)
+    private let dropQueue = DispatchQueue(label: "io.hanji.drop", qos: .userInitiated)
+    @Published public private(set) var creatingItem = false
     private var watcher: VaultWatcher?
     private var autosaveCancellable: AnyCancellable?
     private var workspaceCancellable: AnyCancellable?
@@ -170,6 +175,7 @@ public final class AppState: ObservableObject {
     /// Bumps whenever a background reindex completes (search panel refresh hook).
     @Published public private(set) var searchIndexUpdatedAt = Date()
     private let reindexing = LatestWork(queue: DispatchQueue(label: "io.hanji.searchindex", qos: .utility))
+    private let diskReads = DispatchQueue(label: "io.hanji.changedNotes", qos: .userInitiated)
     private let listing = LatestWork(queue: DispatchQueue(label: "io.hanji.listing", qos: .userInitiated))
     /// Counts the listings made on the main thread: one made in the background
     /// is dropped when a newer one was made here meanwhile.
@@ -219,7 +225,7 @@ public final class AppState: ObservableObject {
         autosaveCancellable = $activeText
             .debounce(for: .seconds(autosaveInterval), scheduler: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self, let vault = self.vault, let note = self.liveBuffer else { return }
+                guard let self, !self.relocating, let vault = self.vault, let note = self.liveBuffer else { return }
                 self.saves.autosave(note, in: vault)
             }
         // The workspace is also written on quit; this keeps a crash from losing
@@ -232,6 +238,7 @@ public final class AppState: ObservableObject {
     /// Open a vault, bringing back the tabs it had open when it was last closed
     /// (`restoringWorkspace: false` opens it with none — the test hook).
     public func openVault(at root: URL, restoringWorkspace: Bool = true) {
+        guard !relocating else { return }
         // Don't lose edits when switching vaults: save everything, and stay put if
         // some note's edits can't be written yet.
         let unsaved = saveAllForClose()
@@ -242,6 +249,8 @@ public final class AppState: ObservableObject {
         }
         resignEditorFocus()                      // editors are torn down as panes reset (avoid teardown-time hang)
         let v = Vault(root: root, fileManager: fm)
+        vaultSession = UUID()
+        creatingItem = false
         vault = v
         vaultRoot = root
         let shortcuts = defaults.array(forKey: Self.workspaceKey(root) + ".shortcuts") as? [[String]]
@@ -260,7 +269,7 @@ public final class AppState: ObservableObject {
         fileOperations = []                      // undo history belongs to the vault it came from
         addRecent(root)
         watcher?.stop()
-        watcher = VaultWatcher(root: root) { [weak self] in self?.reloadAfterDiskChange() }
+        watcher = VaultWatcher(root: root, onPaths: { [weak self] paths in self?.reloadAfterDiskChange(paths) })
         searchIndex = try? SearchIndex(vaultRoot: root)
         recorder = historyFolder.flatMap { try? NoteHistory(vaultRoot: root, in: $0) }.map { HistoryRecorder($0, root: root) }
         searchIndex?.onNoteChange = recorder?.changed
@@ -282,9 +291,10 @@ public final class AppState: ObservableObject {
 
     /// The same for the FS watcher, which fires after every save too: the vault is
     /// listed in the background, so typing doesn't wait for it in a large vault.
-    private func reloadAfterDiskChange() {
+    private func reloadAfterDiskChange(_ paths: Set<String>?) {
+        guard !relocating else { return }
         guard let v = vault else { return }
-        reconcileTabs()
+        refreshChangedNotes(in: v, paths: paths)
         scheduleReindex()
         let sort = treeSort, made = listingsMade
         listing.request { [weak self] in
@@ -294,6 +304,57 @@ public final class AppState: ObservableObject {
                 guard let self, self.listingsMade == made else { return }
                 self.tree = tree
                 if let files { self.files = files }
+            }
+        }
+    }
+
+    /// FSEvents delivers absolute paths. Only read affected buffers, including
+    /// descendants of a moved folder. Never touch mutable buffers off main.
+    private func refreshChangedNotes(in vault: Vault, paths: Set<String>?) {
+        let session = vaultSession
+        let snapshots = openBuffers().map { ($0, $0.file, $0.savedText, $0.diskRevision) }
+        guard !snapshots.isEmpty else { return }
+        diskReads.async { [weak self] in
+            let changed = paths.map { Set($0.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL.path }) }
+            for (buffer, file, baseline, revision) in snapshots {
+                if let changed {
+                    var url = file.url.resolvingSymlinksInPath().standardizedFileURL
+                    var matches = changed.contains(file.url.standardizedFileURL.path)
+                    while !matches && url.path != "/" && !url.path.isEmpty {
+                        matches = changed.contains(url.path)
+                        url.deleteLastPathComponent()
+                    }
+                    guard matches else { continue }
+                }
+                let text: String?
+                do { text = try vault.read(file) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { text = nil }
+                catch { continue }  // offline or denied is not deletion
+                let byOthers = text.map { !OwnWrites.shared.wrote($0, to: file.url) } ?? false
+                DispatchQueue.main.async {
+                    guard let self, !self.relocating, self.vaultSession == session, buffer.file == file,
+                          self.openBuffers().contains(where: { $0 === buffer }) else { return }
+                    guard buffer.diskRevision == revision,
+                          (buffer.savedText as NSString).isEqual(to: baseline) else {
+                        // A save or an earlier external edit landed during this read.
+                        // Recheck just this file so the last external write isn't lost.
+                        self.refreshChangedNotes(in: vault, paths: [file.url.path])
+                        return
+                    }
+                    if let text {
+                        buffer.missingOnDisk = false
+                        let before = buffer.text
+                        self.saves.diskHolds(text, for: buffer, byOthers: byOthers)
+                        self.keepPlaces(in: buffer, from: before)
+                    } else if buffer.isDirty || buffer.externalConflict != nil || self.saves.hasSavesInFlight {
+                        buffer.missingOnDisk = true
+                    } else {
+                        self.closeTabs(of: buffer)
+                    }
+                    self.refreshLive()
+                    self.dedupeTabs()
+                    for pane in Array(self.panes) { self.closePaneIfEmpty(pane) }
+                }
             }
         }
     }
@@ -444,7 +505,12 @@ public final class AppState: ObservableObject {
 
     /// `url` relative to the vault root (its file name when outside it).
     public func relativePath(of url: URL) -> String {
-        guard let root = vaultRoot?.standardizedFileURL.path else { return url.lastPathComponent }
+        guard let vaultRoot else { return url.lastPathComponent }
+        return Self.relativePath(of: url, in: vaultRoot)
+    }
+
+    private static func relativePath(of url: URL, in vaultRoot: URL) -> String {
+        let root = vaultRoot.standardizedFileURL.path
         let path = url.standardizedFileURL.path
         return path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : url.lastPathComponent
     }
@@ -835,6 +901,45 @@ public final class AppState: ObservableObject {
         hydrate(from: snapshot)
     }
 
+    /// Accept only files already in this vault. Reuse an existing tab or
+    /// buffer and never replace the active document with the dropped one.
+    @discardableResult
+    public func dropNotes(_ urls: [URL], before target: UUID?, in pane: Pane) -> Bool {
+        guard let vault, panes.contains(where: { $0 === pane }) else { return false }
+        let notes = urls.compactMap { url in
+            url.isFileURL ? files.first(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) : nil
+        }
+        guard !notes.isEmpty else { return false }
+        let session = vaultSession
+        dropQueue.async { [weak self] in
+            let loaded = notes.map { ($0, try? vault.read($0)) }
+            DispatchQueue.main.async {
+                guard let self, self.vaultSession == session, self.panes.contains(where: { $0 === pane }) else { return }
+                for (file, text) in loaded where self.files.contains(file) {
+                    let existing = self.openBuffers().first { $0.file == file }
+                    guard text != nil || existing != nil else {
+                        self.notice = Notice(title: "Couldn’t open note", message: file.name)
+                        continue
+                    }
+                    if let old = self.liveBuffer { self.saves.autosave(old, in: vault) }
+                    self.activePaneID = pane.id
+                    if let current = pane.tabs.first(where: { $0.file == file }) {
+                        pane.activeTabID = current.id
+                        self.hydrate(from: current)
+                    } else {
+                        var tab = OpenTab(file: file, text: text ?? "")
+                        if let existing { tab.buffer = existing }
+                        pane.tabs.append(tab)
+                        pane.activeTabID = tab.id
+                        self.hydrate(from: tab)
+                        self.moveTab(tab.id, before: target, in: pane)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     /// Move `sourceID` to just before `targetID` within `pane` (insert-style);
     /// `targetID == nil` moves it to the end. Pure positional change — the active
     /// tab and the live working fields are untouched. No-op if source == target
@@ -962,6 +1067,7 @@ public final class AppState: ObservableObject {
     /// user has been told) or a conflict is waiting to be resolved.
     @discardableResult
     public func flushPendingSave() -> Bool {
+        guard !relocating else { return false }
         guard let vault, let note = liveBuffer else { return true }
         return saves.save(note, in: vault)
     }
@@ -1353,6 +1459,7 @@ public final class AppState: ObservableObject {
     /// One that can't be undone right now changes nothing, says why, and stays
     /// on the stack to try again — unless what it would bring back is gone.
     public func undoLastFileOperation() {
+        guard !relocating else { return }
         guard let v = vault else { return }
         settleSaves()
         guard let op = fileOperations.popLast() else { return }
@@ -1474,6 +1581,21 @@ public final class AppState: ObservableObject {
     /// note's path before the move, in file order.
     private func rewriteLinks(from url: URL, to newURL: URL, before: [String]) -> [RewrittenNote] {
         guard let v = vault else { return [] }
+        let result = Self.rewriteLinks(in: v, from: url, to: newURL, before: before)
+        if let message = result.message { announce(message) }
+        return result.notes
+    }
+
+    private struct LinkUpdates {
+        var notes: [RewrittenNote] = []
+        var count = 0
+        var message: String? {
+            count == 0 ? nil : "Updated \(count) link\(count == 1 ? "" : "s") in \(notes.count) note\(notes.count == 1 ? "" : "s")"
+        }
+    }
+
+    private static func rewriteLinks(in v: Vault, from url: URL, to newURL: URL, before: [String]) -> LinkUpdates {
+        func relativePath(of file: URL) -> String { Self.relativePath(of: file, in: v.root) }
         let afterFiles = (try? v.markdownFiles()) ?? []
         let after = afterFiles.map { relativePath(of: $0.url) }
         let oldRel = relativePath(of: url), newRel = relativePath(of: newURL)
@@ -1482,7 +1604,7 @@ public final class AppState: ObservableObject {
             if path == newRel { moves[oldRel] = path }
             else if path.hasPrefix(newRel + "/") { moves[oldRel + path.dropFirst(newRel.count)] = path }
         }
-        guard !moves.isEmpty else { return [] }
+        guard !moves.isEmpty else { return LinkUpdates() }
         // Every form of link to a note contains its file name, so a note without
         // one of the names can't link to them — skip it without parsing.
         let names = Set(moves.keys.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension })
@@ -1492,14 +1614,13 @@ public final class AppState: ObservableObject {
             guard let text = try? v.read(file),
                   names.contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) else { continue }
             let result = LinkRewrite.rewrite(text, moves: moves, before: before, after: after)
-            guard result.count > 0, (try? v.write(result.text, to: file)) != nil else { continue }
+            guard result.count > 0,
+                  (try? v.read(file))?.utf8.elementsEqual(text.utf8) == true,
+                  (try? v.write(result.text, to: file)) != nil else { continue }
             rewritten.append((file.url, text, result.text))
             count += result.count
         }
-        if count > 0 {
-            announce("Updated \(count) link\(count == 1 ? "" : "s") in \(rewritten.count) note\(rewritten.count == 1 ? "" : "s")")
-        }
-        return rewritten
+        return LinkUpdates(notes: rewritten, count: count)
     }
 
     /// A short message for the status bar ("Updated 3 links in 2 notes"),
@@ -1601,19 +1722,177 @@ public final class AppState: ObservableObject {
     @discardableResult
     public func newNote(inFolder folder: URL? = nil, name: String? = nil) -> URL? {
         guard let v = vault, let url = try? v.createNote(inFolder: folder, name: name) else { return nil }
-        record(.created(url))
-        reloadTree()
-        if let f = files.first(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) { open(f, newTab: true) }
+        acceptCreation(url, directory: false, in: v)
         return url
     }
 
-    /// Create a folder (auto-named) in `folder` (vault root when nil).
     @discardableResult
     public func newFolder(inFolder folder: URL? = nil, name: String? = nil) -> URL? {
         guard let v = vault, let url = try? v.createFolder(inFolder: folder, name: name) else { return nil }
-        record(.created(url))
-        reloadTree()
+        acceptCreation(url, directory: true, in: v)
         return url
+    }
+
+    /// UI path. Create the final name directly, without a temporary note and a
+    /// vault-wide link rewrite. A late completion belongs only to its vault.
+    public func createItem(inFolder folder: URL?, name: String, directory: Bool,
+                           completion: @escaping (URL) -> Void) {
+        guard let v = vault, !relocating, !creatingItem else { return }
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.hasPrefix("."), !title.contains("/"), !title.utf8.contains(0) else {
+            notice = Notice(title: "Invalid name", message: VaultError.invalidName.localizedDescription)
+            return
+        }
+        let session = vaultSession
+        creatingItem = true
+        fileQueue.async { [weak self] in
+            let result = Result<URL, Error> {
+                let parent = (folder ?? v.root).resolvingSymlinksInPath().standardizedFileURL.path
+                let root = v.root.resolvingSymlinksInPath().standardizedFileURL.path
+                guard parent == root || parent.hasPrefix(root == "/" ? "/" : root + "/"),
+                      FileManager.default.fileExists(atPath: parent) else { throw VaultError.invalidName }
+                return try directory ? v.createFolder(inFolder: folder, name: title)
+                                     : v.createNote(inFolder: folder, name: title)
+            }
+            DispatchQueue.main.async {
+                guard let self, self.vaultSession == session else { return }
+                self.creatingItem = false
+                switch result {
+                case .success(let url):
+                    self.acceptCreation(url, directory: directory, in: v)
+                    completion(url)
+                case .failure(let error):
+                    self.notice = Notice(title: directory ? "Couldn’t create folder" : "Couldn’t create note",
+                                         message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func acceptCreation(_ url: URL, directory: Bool, in vault: Vault) {
+        record(.created(url))
+        listingsMade += 1
+        let node = FileNode(url: url, isDirectory: directory, children: directory ? [] : nil)
+        let components = relativePath(of: url).split(separator: "/").dropLast()
+        Self.insert(node, under: components, into: &tree, sort: treeSort)
+        if !directory {
+            let file = MarkdownFile(url: url)
+            if !files.contains(file) {
+                let index = files.firstIndex { $0.url.path > url.path } ?? files.endIndex
+                files.insert(file, at: index)
+            }
+            if let pane = activePane {
+                // The old buffer remains open, so its save can finish off the UI thread.
+                if let old = liveBuffer { saves.autosave(old, in: vault) }
+                if let existing = pane.tabs.first(where: { $0.file.url.standardizedFileURL == url.standardizedFileURL }) {
+                    pane.activeTabID = existing.id
+                    hydrate(from: existing)
+                } else {
+                    var tab = OpenTab(file: file, text: "")
+                    if let shared = openBuffers().first(where: { $0.file == file }) { tab.buffer = shared }
+                    pane.tabs.append(tab)
+                    pane.activeTabID = tab.id
+                    hydrate(from: tab)
+                }
+            }
+        }
+        scheduleReindex()
+    }
+
+    /// Keep the changed branch visible immediately. The watcher reconciles
+    /// exact timestamps in the background for date-sorted vaults.
+    private static func insert(_ node: FileNode, under path: ArraySlice<Substring>,
+                               into nodes: inout [FileNode], sort: TreeSort) {
+        if let component = path.first {
+            guard let i = nodes.firstIndex(where: { $0.isDirectory && $0.name == component }),
+                  nodes[i].children != nil else { return }
+            insert(node, under: path.dropFirst(), into: &nodes[i].children!, sort: sort)
+            return
+        }
+        guard !nodes.contains(where: { $0.url.standardizedFileURL == node.url.standardizedFileURL }) else { return }
+        let index = nodes.firstIndex { other in
+            if other.isDirectory != node.isDirectory { return node.isDirectory }
+            if !node.isDirectory {
+                switch sort {
+                case .createdDesc, .modifiedDesc: return true
+                case .createdAsc, .modifiedAsc: return false
+                default: break
+                }
+            }
+            return node.name.localizedCaseInsensitiveCompare(other.name) == (sort == .nameDesc ? .orderedDescending : .orderedAscending)
+        }
+        nodes.insert(node, at: index ?? nodes.endIndex)
+    }
+
+    public enum Relocation {
+        case rename(String)
+        case move(URL)
+    }
+
+    /// UI entry point. Keep the paths stable until saves land, then serialize
+    /// disk work with creation. FSEvents during the move are replayed by a
+    /// full background refresh once the tabs point at their new locations.
+    public func relocate(_ url: URL, _ action: Relocation, completion: @escaping (URL?) -> Void = { _ in }) {
+        guard let v = vault, !creatingItem, !relocating else {
+            announce("Please wait for the current file operation")
+            return
+        }
+        relocating = true
+        listingsMade += 1
+        for note in openBuffers() { saves.autosave(note, in: v) }
+        saves.afterPendingWrites { [weak self] in
+            guard let self else { return }
+            guard !self.openBuffers().contains(where: { $0.isDirty || $0.externalConflict != nil || $0.missingOnDisk }) else {
+                self.relocating = false
+                self.announce("Resolve unsaved changes before moving notes")
+                self.reloadAfterDiskChange(nil)
+                completion(nil)
+                return
+            }
+            let followers = self.tabsFollowing(url)
+            self.fileQueue.async {
+                let result = Result<(URL, LinkUpdates), Error> {
+                    let before = try v.markdownFiles().map { Self.relativePath(of: $0.url, in: v.root) }
+                    let dest: URL
+                    switch action {
+                    case .rename(let name): dest = try v.rename(url, to: name)
+                    case .move(let folder): dest = try v.move(url, into: folder)
+                    }
+                    guard dest.standardizedFileURL != url.standardizedFileURL else { return (dest, LinkUpdates()) }
+                    return (dest, Self.rewriteLinks(in: v, from: url, to: dest, before: before))
+                }
+                DispatchQueue.main.async {
+                    var destination: URL?
+                    switch result {
+                    case .success(let (dest, updates)):
+                        destination = dest
+                        if dest.standardizedFileURL != url.standardizedFileURL {
+                            switch action {
+                            case .rename: self.record(.renamed(from: url, to: dest, links: updates.notes))
+                            case .move: self.record(.moved(from: url, to: dest, links: updates.notes))
+                            }
+                            self.retarget(followers, to: dest)
+                            self.retargetHistory(from: url, to: dest)
+                            let buffers = self.openBuffers()
+                            for change in updates.notes {
+                                guard let note = buffers.first(where: { $0.file.url == change.url }) else { continue }
+                                let previous = note.text
+                                self.saves.diskHolds(change.replaced, for: note, byOthers: false)
+                                self.keepPlaces(in: note, from: previous)
+                            }
+                            self.refreshLive()
+                            if let message = updates.message { self.announce(message) }
+                        }
+                    case .failure(VaultError.cannotMoveIntoItself): break
+                    case .failure(let error):
+                        self.notice = Notice(title: "File operation failed", message: error.localizedDescription)
+                    }
+                    self.relocating = false
+                    self.reloadAfterDiskChange(nil)
+                    completion(destination)
+                }
+            }
+        }
     }
 
     /// Rename a note or folder; if the open note was renamed, keep it open.
@@ -1668,6 +1947,7 @@ public final class AppState: ObservableObject {
     /// saved first, so the copy in the Trash is the latest one; if a save fails,
     /// nothing is deleted.
     public func delete(_ url: URL) {
+        guard !relocating else { return }
         guard let v = vault else { return }
         settleSaves()
         let followers = tabsFollowing(url)

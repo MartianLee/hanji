@@ -315,3 +315,39 @@ func paneMoveTabChecks() {
     expectEqual(s3.activePaneID, s3.panes.last?.id, "focus follows the moved tab")
     expectEqual(s3.selectedFile?.name, "C.md", "moved tab is the active doc")
 }
+
+func tabDropChecks() {
+    let vault = tabVault()
+    try? "gamma".write(to: vault.appendingPathComponent("C.md"), atomically: true, encoding: .utf8)
+    defer { tabCleanup(vault) }
+    let state = tabState(vault)
+    let pane = state.panes[0]
+    state.openNote(relativePath: "A.md")
+    let b = vault.appendingPathComponent("B.md")
+    expect(!state.dropNotes([vault.deletingLastPathComponent().appendingPathComponent("B.md")], before: nil, in: pane),
+           "dropping a file outside this vault does not import it")
+    expect(state.dropNotes([b, b], before: state.activeTabID, in: pane), "drop on tab accepted")
+    let deadline = Date().addingTimeInterval(3)
+    while state.selectedFile?.name != "B.md" && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    expectEqual(pane.tabs.map { $0.file.name }, ["B.md", "A.md"], "drop inserts at target once")
+    expectEqual(state.activeText, "beta", "dropped file becomes the active note")
+    let originalID = state.activeTabID
+    state.activeText = "edited beta"
+    let c = vault.appendingPathComponent("C.md")
+    expect(state.dropNotes([c], before: nil, in: pane), "drop on empty strip accepted")
+    func waitForNote(_ name: String) {
+        let until = Date().addingTimeInterval(3)
+        while state.selectedFile?.name != name && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+    waitForNote("C.md")
+    expectEqual(pane.tabs.map { $0.file.name }, ["B.md", "A.md", "C.md"], "empty area appends a tab")
+    expect(state.dropNotes([b], before: nil, in: pane), "redrop accepted")
+    waitForNote("B.md")
+    expectEqual(state.activeTabID, originalID, "redrop activates the original tab")
+    expectEqual(state.activeText, "edited beta", "redrop preserves edits")
+    expectEqual(pane.tabs.count, 3, "redrop does not duplicate a tab")
+}

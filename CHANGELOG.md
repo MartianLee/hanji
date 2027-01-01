@@ -6,6 +6,27 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project will use
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- Drag a note from the sidebar onto a tab to insert it before that tab,
+  or onto the empty strip to append it. Dropping an open note selects its tab.
+- Select multiple lines and use Tab or Shift-Tab to adjust their indentation.
+
+### Fixed
+- New notes and folders are created in the background with their chosen name.
+  Renames and moves wait for pending saves and update links in the background.
+- File change notifications refresh affected open notes without rereading
+  every open document on the main thread.
+- Fast tab drags and repeated drops preserve tab order and avoid duplicates.
+- Wrapped bullets align with numbered items. Favorites, Recent notes and
+  Daily note now share consistent spacing and icon alignment.
+- Launching another copy of Hanji brings the existing instance forward.
+
+### Developer changes
+- AppKit checks use background windows by default. The launch smoke test
+  builds in a temporary directory to keep the working app intact.
+
 ## [0.1.0] - 2026-12-30
 
 First public release of Hanji, a local-first Markdown editor for macOS 14 and later.
@@ -184,5 +205,6 @@ First public release of Hanji, a local-first Markdown editor for macOS 14 and la
   can't reach outside the vault; a rename can't move a note out of its folder.
 - Parsers stay linear on crafted input: a note can't freeze the editor.
 
-[Unreleased]: https://github.com/MartianLee/hanji/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MartianLee/hanji/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/MartianLee/hanji/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MartianLee/hanji/releases/tag/v0.1.0

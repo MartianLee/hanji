@@ -75,8 +75,9 @@ final class LinkPreviewController {
             guard let self else { return }
             self.closing = nil
             // Still on its way to (or inside) the popover: look again shortly.
-            if let frame = self.popover?.contentViewController?.view.window?.frame,
-               frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) {
+            if let window = self.popover?.contentViewController?.view.window,
+               !window.ignoresMouseEvents, window.alphaValue > 0,
+               window.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) {
                 self.scheduleClose()
             } else {
                 self.close()

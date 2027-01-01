@@ -28,6 +28,8 @@ runChecks([
     ("PaneProxy", paneProxyChecks),
     ("PaneSplit", paneSplitChecks),
     ("TabReorder", tabReorderChecks),
+    ("TabDrop", tabDropChecks),
+    ("CreationResponsiveness", creationResponsivenessChecks),
     ("PaneMoveTab", paneMoveTabChecks),
     ("PaneMoveBuffer", paneMoveBufferChecks),
     ("PaneMoveTabLiveBuffer", paneMoveTabLiveBufferChecks),
@@ -164,6 +166,8 @@ runChecks([
     ("EditorItemLineStart", editorItemLineStartChecks),
     ("EditorLeaveTop", editorLeaveTopChecks),
     ("EditorOrderedAlign", editorOrderedAlignChecks),
+    ("EditorBulletWrap", editorBulletWrapChecks),
+    ("BackgroundWindow", backgroundWindowChecks),
     ("EditorPerf", editorPerfProbe),
     ("EditorTable", editorTableChecks),
     ("PastePerf", pastePerfChecks),   // slow

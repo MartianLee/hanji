@@ -25,7 +25,13 @@ swift build -c "$CONFIG" --product "$CLI_NAME"
 BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)"
 
 APP="${APP_NAME}.app"
-rm -rf "$APP"
+if [ -n "${HANJI_BUNDLE_DIR:-}" ]; then
+  APP="$HANJI_BUNDLE_DIR/$APP"
+  # A probe always builds into a fresh directory.
+  if [ -e "$APP" ]; then echo "Bundle already exists" >&2; exit 1; fi
+else
+  rm -rf "$APP"
+fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$BIN_PATH/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
 cp "$BIN_PATH/$CLI_NAME" "$APP/Contents/Helpers/$CLI_NAME"
@@ -48,6 +54,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 MartianLee. MIT License.</string>
+  <key>LSMultipleInstancesProhibited</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key>
   <array><dict>
@@ -69,4 +76,4 @@ else
 fi
 codesign --verify --strict "$APP"
 
-echo "Built ./$APP ($VERSION, build $BUILD)"
+echo "Built $APP ($VERSION, build $BUILD)"

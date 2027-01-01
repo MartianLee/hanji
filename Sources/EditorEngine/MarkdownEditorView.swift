@@ -234,7 +234,7 @@ final class ClickableTextView: NSTextView {
     /// list it stays an ordinary Tab. The caret keeps its place in the text, so
     /// indenting from mid-word doesn't move you.
     override func insertTab(_ sender: Any?) {
-        if shiftSelectedList(outdent: false) { return }
+        if shiftSelectedLines(outdent: false) { return }
         guard let line = listLine(), let unit = ListIndent.indent(for: line.text) else {
             return super.insertTab(sender)
         }
@@ -246,7 +246,7 @@ final class ClickableTextView: NSTextView {
 
     /// Shift-Tab pulls the item back out one level.
     override func insertBacktab(_ sender: Any?) {
-        if shiftSelectedList(outdent: true) { return }
+        if shiftSelectedLines(outdent: true) { return }
         guard let line = listLine() else { return super.insertBacktab(sender) }
         // Already outermost: swallow it. Handing Shift-Tab back to NSTextView would
         // move focus to the previous key view, i.e. out of the editor entirely —
@@ -258,40 +258,35 @@ final class ClickableTextView: NSTextView {
         renumberList(moved: line.range.location)
     }
 
-    /// Move selected list rows as a block. A selection ending at column zero
-    /// excludes the next row. Keep whole rows selected for repeated Tab keys.
-    private func shiftSelectedList(outdent: Bool) -> Bool {
+    /// Tab shifts whole selected lines, including mixed lists, prose and code.
+    /// A selection ending at column zero excludes the following line.
+    private func shiftSelectedLines(outdent: Bool) -> Bool {
         let selection = selectedRange()
         guard selection.length > 0, let storage = textStorage else { return false }
+        guard isEditable, !hasMarkedText() else { return true }
         let ns = storage.string as NSString
         let block = ns.lineRange(for: selection)
-        var rows: [String] = []
+        var replacement = ""
         var offset = block.location
-        var hasItem = false
         var allItems = true
         while offset < NSMaxRange(block) {
             let range = ns.lineRange(for: NSRange(location: offset, length: 0))
             let row = ns.substring(with: range)
-            if isInsideCodeBlock?(offset) != true && ListIndent.isListItem(row) {
-                hasItem = true
-                if outdent {
-                    guard let count = ListIndent.outdent(for: row) else { return true }
-                    rows.append((row as NSString).substring(from: count))
-                } else {
-                    rows.append(ListIndent.unit + row)
-                }
+            if isInsideCodeBlock?(offset) == true || !ListIndent.isListItem(row) { allItems = false }
+            if row.trimmingCharacters(in: .newlines).isEmpty {
+                replacement += row
+            } else if outdent {
+                let count = row.hasPrefix("\t") ? 1 : row.prefix(ListIndent.spacesPerUnit).prefix { $0 == " " }.count
+                replacement += row.dropFirst(count)
             } else {
-                allItems = false
+                replacement += ListIndent.unit + row
             }
             offset = NSMaxRange(range)
         }
-        guard hasItem else { return false }
-        // Never replace a mixed selection containing list content with a tab.
-        guard allItems else { return true }
-        let replacement = rows.joined()
+        guard replacement != ns.substring(with: block) else { return true }
         insertText(replacement, replacementRange: block)
         setSelectedRange(NSRange(location: block.location, length: replacement.utf16.count))
-        renumberList(moved: block.location)
+        if allItems { renumberList(moved: block.location) }
         return true
     }
 

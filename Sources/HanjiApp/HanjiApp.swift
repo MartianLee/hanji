@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let appState else { return .terminateNow }
+        guard !appState.relocating && !appState.creatingItem else { return .terminateCancel }
         let unsaved = appState.saveAllForClose()
         guard !unsaved.isEmpty else { return .terminateNow }
         let alert = NSAlert()
@@ -87,7 +88,12 @@ struct HanjiApp: App {
     }
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var appState = AppState(historyFolder: Self.historyFolder)
+    @StateObject private var appState = AppState(defaults: Self.preferences, historyFolder: Self.historyFolder)
+    private static var preferences: UserDefaults {
+        guard ProcessInfo.processInfo.environment["HANJI_OPEN_VAULT"] != nil,
+              let isolated = UserDefaults(suiteName: "io.hanji.probe." + UUID().uuidString) else { return .standard }
+        return isolated
+    }
     /// Test vaults leave no versions among the user's.
     private static var historyFolder: URL? {
         let environment = ProcessInfo.processInfo.environment
@@ -111,15 +117,32 @@ struct HanjiApp: App {
                 .environmentObject(pluginManager)
                 .environmentObject(uiState)
                 .frame(minWidth: 900, minHeight: 560)
+                .disabled(appState.relocating)
+                .overlay {
+                    if appState.relocating {
+                        ProgressView("Updating files and links…")
+                            .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { appState.flushPendingSave() }
                 }
                 .onChange(of: appState.theme) { _, theme in Self.apply(theme) }
                 .onAppear {
+                    // Direct launches can bypass Launch Services, including an older installed copy.
+                    let probe = ProcessInfo.processInfo.environment["HANJI_OPEN_VAULT"] != nil
+                    if !activated, !probe, let id = Bundle.main.bundleIdentifier,
+                       let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                        .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier &&
+                            ($0.launchDate ?? .distantPast) < (NSRunningApplication.current.launchDate ?? .distantFuture) }) {
+                        other.activate()
+                        NSApp.terminate(nil)
+                        return
+                    }
                     appDelegate.appState = appState
                     Self.apply(appState.theme)
                     NSApp.setActivationPolicy(.regular)
-                    NSApp.activate(ignoringOtherApps: true)
+                    if !probe { NSApp.activate(ignoringOtherApps: true) }
                     guard !activated else { return }
                     activated = true
                     // A mouse's back/forward buttons step through the tab's history,
@@ -195,12 +218,14 @@ struct HanjiApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Note") { newNoteInTab() }
                     .keyboardShortcut("n", modifiers: .command)
+                    .disabled(appState.creatingItem || appState.relocating || appState.vaultRoot == nil)
                 Button("New Tab") { appState.newEmptyTab() }   // ⌘T: an empty page, as in Obsidian
                     .keyboardShortcut("t", modifiers: .command)
                 Button("New Folder") {
-                    if let url = appState.newFolder() { uiState.renameRequest = url }
+                    uiState.creation = .init(folder: nil, directory: true)
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(appState.creatingItem || appState.relocating || appState.vaultRoot == nil)
             }
             CommandGroup(after: .undoRedo) {
                 Button("Undo File Operation") { appState.undoLastFileOperation() }
@@ -293,9 +318,9 @@ struct HanjiApp: App {
         }
     }
 
-    /// Create a note, open it in a new tab, and start renaming it in the sidebar.
+    /// Ask for a name before touching the vault.
     private func newNoteInTab() {
-        if let url = appState.newNote() { uiState.renameRequest = url }
+        uiState.creation = .init(folder: nil, directory: false)
     }
 
     /// Drive AppKit's find bar on whichever text view is first responder.

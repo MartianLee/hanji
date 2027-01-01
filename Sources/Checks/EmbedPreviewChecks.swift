@@ -61,6 +61,7 @@ func editorLinkPreviewChecks() {
     expect(!c.isPreviewShown, "not before the delay")
     h.pump(0.4)
     expect(c.isPreviewShown, "editing: ⌘ + rest shows the preview")
+    checkWindowVisibility()
     c.hover(at: 0, modifiers: .command); h.pump(0.8)
     expect(!c.isPreviewShown, "leaving the link closes it")
     c.hover(at: gone, modifiers: .command); h.pump(0.7)

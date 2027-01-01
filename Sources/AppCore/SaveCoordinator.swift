@@ -92,6 +92,11 @@ public final class SaveCoordinator {
         }
     }
 
+    /// Let queued writes and their main-thread callbacks finish without blocking the UI.
+    func afterPendingWrites(_ completion: @escaping () -> Void) {
+        queue.async { DispatchQueue.main.async { completion() } }
+    }
+
     /// Wait for the autosaves in flight, and put every one that didn't reach disk
     /// back to unsaved, with its conflict or its failure reported. Each is
     /// applied once, here or from its callback. Call it before dropping a note's

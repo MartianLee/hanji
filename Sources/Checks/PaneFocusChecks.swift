@@ -38,15 +38,15 @@ private struct SplitEditors: View {
 /// A window showing `SplitEditors` for an AppState, and the left and right
 /// editors in it (`panes: 1` — one pane, its editor as `left`).
 private final class SplitHarness {
-    let window: NSWindow
+    let window: CheckWindow
     let views: [NSTextView]
 
     init?(_ state: AppState, panes: Int = 2) {
         _ = NSApplication.shared
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600),
+        window = CheckWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: SplitEditors(appState: state))
-        window.makeKeyAndOrderFront(nil)
+        window.presentForChecks()
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
         func find(_ v: NSView) -> [NSTextView] { (v as? NSTextView).map { [$0] } ?? v.subviews.flatMap(find) }
         views = find(window.contentView!).sorted {

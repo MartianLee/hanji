@@ -17,13 +17,14 @@ swift run Checks E2E
 if [ "${1:-}" = "--fast" ]; then exit 0; fi
 
 echo "▶ bundle + launch smoke test"
-./Scripts/bundle-app.sh >/dev/null
-
-VAULT="$(mktemp -d /tmp/hanji-e2e-vault.XXXXXX)"
-trap 'rm -rf "$VAULT"' EXIT
+SCRATCH="$(mktemp -d /tmp/hanji-e2e.XXXXXX)"
+trap 'rm -rf "$SCRATCH"' EXIT
+HANJI_BUNDLE_DIR="$SCRATCH" ./Scripts/bundle-app.sh >/dev/null
+VAULT="$SCRATCH/vault"
+mkdir "$VAULT"
 printf '# Smoke\nhello' > "$VAULT/Smoke.md"
 
-HANJI_OPEN_VAULT="$VAULT" ./Hanji.app/Contents/MacOS/hanji &
+HANJI_OPEN_VAULT="$VAULT" "$SCRATCH/Hanji.app/Contents/MacOS/hanji" &
 APP_PID=$!
 sleep 3
 if ! kill -0 "$APP_PID" 2>/dev/null; then

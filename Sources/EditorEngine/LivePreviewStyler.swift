@@ -13,10 +13,10 @@ public enum LivePreviewStyler {
     public static var baseFont: NSFont { EditorFonts.text(textFont, size: baseFontSize) }
     static func codeFont(ofSize size: CGFloat) -> NSFont { EditorFonts.code(codeFont, size: size) }
 
-    /// Hanging indent for an ordered item, measured rather than hard-coded so a
+    /// Shared marker column for bullets and numbers, measured rather than hard-coded so a
     /// wrapped line still lines up under the text at whatever font size the user
     /// picked. `10. ` is the widest marker a list normally reaches.
-    static var orderedIndent: CGFloat {
+    static var listIndent: CGFloat {
         ("10. " as NSString).size(withAttributes: [.font: baseFont]).width.rounded()
     }
 
@@ -75,11 +75,14 @@ public enum LivePreviewStyler {
         // Phase 1: absolute styles (fonts/colors/paragraphs). Trait styles wait
         // so they can compose with whatever font phase 1 set (bold inside a
         // heading keeps the heading size).
-        let orderedText = orderedIndent
+        let markerWidth = listIndent
         for run in deco.styles where !isTraitStyle(run.style) {
             let r = clamp(run.range, length: storage.length)
             // Before the empty-run check: an item with nothing typed yet puts the caret there too.
-            if case .orderedItem = run.style { alignOrderedText(at: r.location, to: orderedText, in: storage) }
+            if run.style == .listItem || run.style == .orderedItem {
+                alignListText(at: r.location, to: markerWidth, in: storage)
+                continue
+            }
             guard r.length > 0 else { continue }
             var attrs = attributes(for: run.style)
             // Paragraph styles must cover whole paragraphs to survive attribute
@@ -109,24 +112,31 @@ public enum LivePreviewStyler {
         storage.endEditing()
     }
 
-    /// An ordered item's text starts at the same place whatever its number —
-    /// `1.`, `4.` and `10.` alike, and where its wrapped lines start
-    /// (`orderedIndent`): the number's `.` / `)` is spaced out by the width a
-    /// narrower number leaves. (On the delimiter, not the space after it: kern
-    /// on the space would leave the caret at the start of the text floating in
-    /// the gap.) A number wider than that (`100.`) just pushes on.
-    static func alignOrderedText(at textStart: Int, to target: CGFloat, in storage: NSTextStorage) {
+    /// Pad the marker itself so the caret stays next to the content. Wrapped
+    /// lines include the leading whitespace and any unusually wide number.
+    private static func alignListText(at textStart: Int, to target: CGFloat, in storage: NSTextStorage) {
         let ns = storage.string as NSString
-        guard textStart >= 3, textStart <= ns.length, ns.character(at: textStart - 1) == 0x20,
-              ns.character(at: textStart - 2) == 0x2E || ns.character(at: textStart - 2) == 0x29 else { return }
-        var markerStart = ns.lineRange(for: NSRange(location: textStart - 1, length: 0)).location
+        guard textStart >= 2, textStart <= ns.length, ns.character(at: textStart - 1) == 0x20 else { return }
+        let line = ns.paragraphRange(for: NSRange(location: textStart - 1, length: 1))
+        var markerStart = line.location
         while markerStart < textStart, ns.character(at: markerStart) == 0x20 || ns.character(at: markerStart) == 0x09 {
             markerStart += 1
         }
-        let marker = ns.substring(with: NSRange(location: markerStart, length: textStart - markerStart))
-        let room = target - (marker as NSString).size(withAttributes: [.font: baseFont]).width
-        guard room > 0.25 else { return }
-        storage.addAttribute(.kern, value: room, range: NSRange(location: textStart - 2, length: 1))
+        guard markerStart <= textStart - 2 else { return }
+        let font = baseFont
+        func width(_ start: Int, _ end: Int) -> CGFloat {
+            guard end > start else { return 0 }
+            let part = ns.substring(with: NSRange(location: start, length: end - start))
+            return (part as NSString).size(withAttributes: [.font: font]).width
+        }
+        let marker = width(markerStart, textStart)
+        if target > marker {
+            storage.addAttribute(.kern, value: target - marker, range: NSRange(location: textStart - 2, length: 1))
+        }
+        let paragraph = bodyParagraph()
+        paragraph.headIndent = width(line.location, markerStart) + max(target, marker)
+        paragraph.paragraphSpacing = 2
+        storage.addAttribute(.paragraphStyle, value: paragraph, range: line)
     }
 
     static func isTraitStyle(_ style: SpanStyle) -> Bool {
@@ -193,16 +203,8 @@ public enum LivePreviewStyler {
         case .frontmatter:
             return [.font: codeFont(ofSize: baseFontSize - 3),
                     .foregroundColor: NSColor.tertiaryLabelColor]
-        case .listItem:
-            let p = bodyParagraph()
-            p.headIndent = 20
-            p.paragraphSpacing = 2     // list items sit closer than paragraphs
-            return [.paragraphStyle: p]
-        case .orderedItem:
-            let p = bodyParagraph()
-            p.headIndent = orderedIndent
-            p.paragraphSpacing = 2
-            return [.paragraphStyle: p]
+        case .listItem, .orderedItem:
+            return [:]  // alignListText measures the whole prefix.
         case .task(let done):
             let p = bodyParagraph()
             p.headIndent = 20

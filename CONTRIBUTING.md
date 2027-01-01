@@ -29,6 +29,10 @@ swift run Checks --changed  # only the groups your uncommitted change can reach
 ./Scripts/e2e.sh           # headless end-to-end scenario + bundle + launch smoke
 ```
 
+AppKit checks use transparent background windows by default and still need a
+macOS graphical session. Run `HANJI_SHOW_TEST_WINDOWS=1 swift run Checks` to
+inspect them visually. The separate e2e launch smoke test opens the real app.
+
 `--changed` works the reach out from the sources: the files that differ from
 `HEAD` (or `--base REF`), every module that depends on a changed one per
 `Package.swift`, and the check files that import one of those modules or were

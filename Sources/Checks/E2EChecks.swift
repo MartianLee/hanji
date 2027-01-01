@@ -67,7 +67,12 @@ func e2eChecks() {
     expectEqual(appState.selectedFile?.url.standardizedFileURL, note?.standardizedFileURL, "E2E: new note opened")
 
     // 4. Rename it, then edit + save; the content survives a reopen.
-    _ = try? appState.rename(note!, to: "Plan")
+    guard let noteURL = note else { expect(false, "E2E: missing new note"); return }
+    appState.relocate(noteURL, .rename("Plan"))
+    let renameDeadline = Date().addingTimeInterval(5)
+    while (appState.relocating || !appState.files.contains { $0.name == "Plan.md" }) && Date() < renameDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
     expectEqual(appState.selectedFile?.url.lastPathComponent, "Plan.md", "E2E: rename follows the open note")
     appState.activeText = "# Plan\n- [ ] first step"
     appState.save()
