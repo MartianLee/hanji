@@ -100,3 +100,40 @@ See the roadmap and known limitations in [`README.md`](README.md#status--known-g
 Performance/correctness debt (large-vault async search, schema `field(path)`
 index, `Tags.extract` skipping code fences, etc.) is tracked there and makes good
 starter work.
+
+## Notarizing a release
+
+1. Have the Apple Developer Program account holder issue a
+   [Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates).
+   Install it on the Mac with the matching private key. In Keychain Access,
+   export the identity including the key as a password-protected .p12 file.
+2. In GitHub repository Settings → Secrets and variables → Actions, create
+   these repository secrets. Keep the certificate, private key and passwords
+   out of source control, issue comments and logs.
+
+   | Secret | Value |
+   | --- | --- |
+   | MACOS_CERT_P12_BASE64 | Base64 of the exported .p12 file |
+   | MACOS_CERT_PASSWORD | Export password |
+   | SIGN_ID | Exact Developer ID Application identity name including the team ID, from `security find-identity -v -p codesigning` |
+   | NOTARY_APPLE_ID | Apple Account email |
+   | NOTARY_TEAM_ID | Team ID matching the identity |
+   | NOTARY_PASSWORD | App-specific password for the Apple Account |
+
+3. Set the Actions repository **variable** `REQUIRE_NOTARIZATION` to `true`
+   to block releases if all secrets are missing. With the default setting,
+   a completely unconfigured repository can still produce ad-hoc builds.
+   Partial settings always stop the build.
+4. Add the version to CHANGELOG.md, then push the corresponding new version
+   tag. The workflow imports the identity, signs both executables with a
+   secure timestamp and hardened runtime, submits to Apple, checks for
+   acceptance and staples the ticket. It verifies the extracted ZIP before
+   creating the draft. Review the draft before publishing.
+
+For local checks, set the four signing and notary variables from the table
+using a private environment with the identity in your keychain. Run
+`REQUIRE_NOTARIZATION=true ./Scripts/check-signing.sh` before building.
+This checks local configuration without contacting Apple. To verify a
+download with its adjacent .sha256 file, run
+`./Scripts/verify-release.sh Hanji-0.1.2.zip 0.1.2 notarized` with the
+actual version. See [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).

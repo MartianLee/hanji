@@ -34,3 +34,6 @@ jobs:
 
       - name: Package the app (release build)
         run: ./Scripts/bundle-app.sh
+
+      - name: Test release safeguards
+        run: ./Scripts/check-release-tests.sh

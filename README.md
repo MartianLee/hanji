@@ -204,7 +204,7 @@ Building from source (above) avoids this.
 
 To cut a release, push a `v*` tag: the Release workflow runs
 `Scripts/release.sh` and opens a draft GitHub release (signed and notarized
-when the Developer ID secrets are set). The only external dependency is
+when the [Developer ID and notary settings](CONTRIBUTING.md#notarizing-a-release) are complete). The only external dependency is
 [GRDB](https://github.com/groue/GRDB.swift) for the search index; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

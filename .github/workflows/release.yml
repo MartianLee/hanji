@@ -21,6 +21,7 @@ jobs:
   release:
     runs-on: macos-15
     env:
+      REQUIRE_NOTARIZATION: ${{ vars.REQUIRE_NOTARIZATION }}
       SIGN_ID: ${{ secrets.SIGN_ID }}
       NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
       NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
@@ -29,6 +30,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # build number = commit count
+
+      - name: Check signing configuration
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: ./Scripts/check-signing.sh --ci
 
       - name: Import signing certificate
         if: env.SIGN_ID != ''

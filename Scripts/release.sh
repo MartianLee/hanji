@@ -14,6 +14,8 @@ cd "$(dirname "$0")/.."
 
 VERSION="${VERSION:?set VERSION, e.g. VERSION=0.1.0}"
 export VERSION
+MODE=$(./Scripts/check-signing.sh)
+echo "Release signing mode: $MODE"
 DIST="dist"
 ZIP="$DIST/Hanji-$VERSION.zip"
 rm -rf "$DIST" && mkdir -p "$DIST"
@@ -22,13 +24,18 @@ swift run Checks
 ./Scripts/bundle-app.sh
 
 # Notarize + staple when signed with a Developer ID and credentials are present.
-if [ -n "${SIGN_ID:-}" ] && [ -n "${NOTARY_APPLE_ID:-}" ]; then
+if [[ "$MODE" == notarized ]]; then
   ditto -c -k --keepParent Hanji.app "$DIST/notarize.zip"
   xcrun notarytool submit "$DIST/notarize.zip" --wait \
-    --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD"
+    --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" \
+    --output-format json > "$DIST/submission.json"
+  status=$(plutil -extract status raw "$DIST/submission.json")
+  if [[ "$status" != Accepted ]]; then
+    echo "Notarization failed ($status), submission $(plutil -extract id raw "$DIST/submission.json")" >&2
+    exit 1
+  fi
   xcrun stapler staple Hanji.app
   rm "$DIST/notarize.zip"
-  NOTARIZED=1
 fi
 ditto -c -k --keepParent Hanji.app "$ZIP"
 
@@ -40,7 +47,7 @@ awk -v v="$VERSION" '
   on { print }
 ' CHANGELOG.md > "$DIST/notes.md"
 [ -s "$DIST/notes.md" ] || { echo "CHANGELOG.md has no section for $VERSION" >&2; exit 1; }
-if [ -z "${NOTARIZED:-}" ]; then
+if [[ "$MODE" == adhoc ]]; then
   cat >> "$DIST/notes.md" <<'NOTES'
 
 ### Opening the app
@@ -52,4 +59,5 @@ NOTES
 fi
 
 shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+./Scripts/verify-release.sh "$ZIP" "$VERSION" "$MODE"
 echo "Release artifacts in $DIST/: $(ls "$DIST" | tr '\n' ' ')"
